@@ -74,9 +74,11 @@
     .cat-row { grid-template-columns: 260px 1fr 110px 110px 110px; }
   }
   /* Budget comments */
-  .planner-note-btn { background:none; border:none; cursor:pointer; font-size:12px; padding:0 4px; margin-left:4px; opacity:.35; line-height:1; }
-  .planner-note-btn:hover, .planner-note-btn.has { opacity:1; }
   .planner-comment { width:100%; font-size:12px; padding:5px 8px; }
+  .period-badge { display:inline-block; font-size:10px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; padding:1px 7px; border-radius:10px; margin-left:8px; vertical-align:middle; }
+  .period-badge.monthly { background:var(--accent-light); color:var(--accent); }
+  .period-badge.yearly { background:var(--warn-light); color:var(--warn); }
+  .planner-sub { font-size:11px; font-weight:400; color:var(--muted); line-height:1.3; margin-top:1px; }
   .budget-item-row[data-has-note] { box-shadow: inset 3px 0 0 var(--accent-mid); }
   #budget-tooltip { position:fixed; z-index:3000; max-width:280px; background:#1C1C1E; color:#fff; font-size:13px; line-height:1.45; padding:8px 12px; border-radius:var(--radius-sm); box-shadow:var(--shadow-lg); pointer-events:none; display:none; white-space:pre-wrap; }
 
@@ -932,7 +934,7 @@
     </div>
 
     <div style="margin-top:1.5rem; text-align:center;">
-      <span style="font-size:11px; color:var(--muted);">Nectra v1.52</span>
+      <span style="font-size:11px; color:var(--muted);">Nectra v1.54</span>
     </div>
 
   </div>
@@ -980,6 +982,7 @@
       <span style="font-size:13px; color:var(--muted);">vs. current budget</span>
     </div>
     <div id="planner-notice" style="display:none; font-size:13px; border-radius:var(--radius-sm); padding:8px 12px; margin:-0.75rem 0 1.25rem;"></div>
+    <p style="font-size:12px; color:var(--muted); margin:-0.5rem 0 1rem;">All amounts are shown per year. <span class="period-badge monthly" style="margin-left:0;">Monthly</span> items also show their monthly amount underneath. <span class="period-badge yearly" style="margin-left:0;">Yearly</span> items are a single annual amount. Enter each new budget as a yearly total.</p>
 
     <!-- Table header -->
     <div id="planner-table-header" style="display:grid; grid-template-columns:1fr 110px 110px 110px 110px; gap:8px; padding:0 8px 8px; border-bottom:1.5px solid var(--border); margin-bottom:4px;">
@@ -4077,25 +4080,28 @@ function renderBudgetPlanner() {
       const over = diff > 0;
       const activeCat = state.categories.find(function(ac) { return ac.name === c.name; });
       const note = (activeCat && activeCat.comment) || '';
+      const activePeriod = (activeCat && activeCat.period) || c.period || 'monthly';
+      const isYearly = activePeriod === 'yearly';
       const activeBudget = activeCat
         ? (activeCat.period === 'yearly' ? (parseFloat(activeCat.budget)||0) : (parseFloat(activeCat.budget)||0) * 12)
         : annualBudget;
       rowsHtml += '<div class="planner-row" style="display:grid;grid-template-columns:1fr 110px 110px 110px 110px;gap:8px;align-items:center;padding:6px 8px;border-radius:var(--radius-sm);' + (over?'background:var(--danger-light);':'') + '">' +
         '<div style="font-size:13px;font-weight:500;">' + escHtml(c.name) +
-          '<button type="button" class="planner-note-btn' + (note ? ' has' : '') + '" title="Add or edit a comment" onclick="togglePlannerNote(this)">💬</button></div>' +
-        '<div style="text-align:right;font-size:13px;color:var(--muted);">$' + fmt(annualBudget) + '</div>' +
+          '<span class="period-badge ' + (isYearly ? 'yearly' : 'monthly') + '">' + (isYearly ? 'Yearly' : 'Monthly') + '</span></div>' +
+        '<div style="text-align:right;font-size:13px;color:var(--muted);">$' + fmt(annualBudget) +
+          (c.period === 'yearly' ? '' : '<div class="planner-sub">$' + fmt(c.budget) + '/mo</div>') + '</div>' +
         '<div style="text-align:right;font-size:13px;">' + (actual > 0 ? '$'+fmt(actual) : '<span style="color:var(--muted)">—</span>') + '</div>' +
         '<div style="text-align:right;font-size:13px;font-weight:500;color:' + (over?'var(--danger)':'var(--green-dark)') + ';">' + (diff === 0 ? '—' : (over?'+':'-')+'$'+fmt(Math.abs(diff))) + '</div>' +
         '<div style="text-align:right;">' +
-          '<input type="text" inputmode="decimal" data-math autocomplete="off" class="planner-input" data-name="' + escHtml(c.name) + '" data-period="' + (c.period||'monthly') + '"' +
+          '<input type="text" inputmode="decimal" data-math autocomplete="off" class="planner-input" data-name="' + escHtml(c.name) + '" data-period="' + activePeriod + '"' +
           ' value="' + activeBudget.toFixed(2) + '" min="0" step="0.01"' +
           ' style="width:100%;font-size:13px;padding:4px 6px;text-align:right;"' +
           ' oninput="updatePlannerTotals()">' +
+          (isYearly ? '' : '<div class="planner-sub planner-new-sub"></div>') +
         '</div>' +
-        '<div class="planner-note-row" style="grid-column:1 / -1;' + (note ? '' : 'display:none;') + '">' +
+        '<div class="planner-note-row" style="grid-column:1 / -1;">' +
           '<input type="text" class="planner-comment" data-name="' + escHtml(c.name) + '" maxlength="300" value="' + escHtml(note) + '"' +
-          ' placeholder="Comment (shows as a tooltip when you hover this row on the Budget tab)"' +
-          ' oninput="this.closest(\'.planner-row\').querySelector(\'.planner-note-btn\').classList.toggle(\'has\', !!this.value.trim())">' +
+          ' placeholder="Add a comment (shows as a tooltip on the Budget tab)">' +
         '</div>' +
         '</div>';
     });
@@ -4121,7 +4127,10 @@ function updatePlannerTotals() {
     totalActual += actualByCategory[c.name] || 0;
   });
   document.querySelectorAll('.planner-input').forEach(function(inp) {
-    totalNew += parseAmount(inp.value) || 0;
+    const val = parseAmount(inp.value) || 0;
+    totalNew += val;
+    const sub = inp.parentNode.querySelector('.planner-new-sub');
+    if (sub) sub.textContent = '= $' + fmt(val / 12) + '/mo';
   });
   const diff = totalNew - totalLastBudget;
   const over = diff > 0;
@@ -5129,16 +5138,6 @@ document.addEventListener('keydown', e => {
 });
 
 // --- Budget comments ---
-// Show/hide the comment box under a row in the Budget Planner
-function togglePlannerNote(btn) {
-  const row = btn.closest('.planner-row');
-  const noteRow = row && row.querySelector('.planner-note-row');
-  if (!noteRow) return;
-  const show = noteRow.style.display === 'none';
-  noteRow.style.display = show ? '' : 'none';
-  if (show) noteRow.querySelector('input').focus();
-}
-
 // Hovering a budget row for ~1.5s shows its comment (mouse devices only)
 (function() {
   const DELAY = 1500;
