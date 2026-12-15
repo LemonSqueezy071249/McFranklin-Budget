@@ -79,6 +79,13 @@
   .period-badge.monthly { background:var(--accent-light); color:var(--accent); }
   .period-badge.yearly { background:var(--warn-light); color:var(--warn); }
   .planner-sub { font-size:11px; font-weight:400; color:var(--muted); line-height:1.3; margin-top:1px; }
+  .planner-grid { display:grid; grid-template-columns:minmax(130px,1fr) 118px 118px 118px 126px 64px; gap:8px; align-items:center; }
+  .planner-scroll { overflow-x:auto; }
+  .planner-inner { min-width:740px; }
+  .planner-note-btn { background:none; border:none; cursor:pointer; color:var(--muted); padding:5px 8px; border-radius:var(--radius-sm); line-height:0; opacity:.75; }
+  .planner-note-btn:hover { opacity:1; background:var(--surface-2); }
+  .planner-note-btn.has { color:var(--accent); opacity:1; }
+  .planner-note-btn.has svg { fill:var(--accent-light); }
   .budget-item-row[data-has-note] { box-shadow: inset 3px 0 0 var(--accent-mid); }
   #budget-tooltip { position:fixed; z-index:3000; max-width:280px; background:#1C1C1E; color:#fff; font-size:13px; line-height:1.45; padding:8px 12px; border-radius:var(--radius-sm); box-shadow:var(--shadow-lg); pointer-events:none; display:none; white-space:pre-wrap; }
 
@@ -934,7 +941,7 @@
     </div>
 
     <div style="margin-top:1.5rem; text-align:center;">
-      <span style="font-size:11px; color:var(--muted);">Nectra v1.54</span>
+      <span style="font-size:11px; color:var(--muted);">Nectra v1.55</span>
     </div>
 
   </div>
@@ -982,21 +989,24 @@
       <span style="font-size:13px; color:var(--muted);">vs. current budget</span>
     </div>
     <div id="planner-notice" style="display:none; font-size:13px; border-radius:var(--radius-sm); padding:8px 12px; margin:-0.75rem 0 1.25rem;"></div>
-    <p style="font-size:12px; color:var(--muted); margin:-0.5rem 0 1rem;">All amounts are shown per year. <span class="period-badge monthly" style="margin-left:0;">Monthly</span> items also show their monthly amount underneath. <span class="period-badge yearly" style="margin-left:0;">Yearly</span> items are a single annual amount. Enter each new budget as a yearly total.</p>
+    <p style="font-size:12px; color:var(--muted); margin:-0.5rem 0 1rem;"><span class="period-badge monthly" style="margin-left:0;">Monthly</span> items are shown per month with the yearly amount in parentheses, and you enter their new budget per month. <span class="period-badge yearly" style="margin-left:0;">Yearly</span> items are shown and entered as a yearly amount. Totals are per year.</p>
 
-    <!-- Table header -->
-    <div id="planner-table-header" style="display:grid; grid-template-columns:1fr 110px 110px 110px 110px; gap:8px; padding:0 8px 8px; border-bottom:1.5px solid var(--border); margin-bottom:4px;">
+    <!-- Table (header, rows and totals scroll sideways together on narrow screens) -->
+    <div class="planner-scroll"><div class="planner-inner">
+    <div id="planner-table-header" class="planner-grid" style="padding:0 8px 8px; border-bottom:1.5px solid var(--border); margin-bottom:4px;">
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;">Category</div>
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:right;">Last budget</div>
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:right;">Actual spent</div>
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:right;">Difference</div>
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:right;">New budget</div>
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:center;">Comment</div>
     </div>
 
     <div id="planner-rows"></div>
 
     <!-- Totals -->
     <div id="planner-totals" style="border-top:1.5px solid var(--border); margin-top:4px; padding-top:12px;"></div>
+    </div></div>
 
     <!-- Save -->
     <div style="margin-top:1.5rem; display:flex; gap:10px; align-items:center;">
@@ -4036,6 +4046,35 @@ function closeBudgetPlanner() {
   document.getElementById('budget-planner-overlay').style.display = 'none';
 }
 
+// Planner display helpers. Monthly categories show the monthly amount with the
+// yearly amount in parentheses underneath; yearly categories show just the yearly amount.
+function plannerAmtHtml(annual, isMonthly) {
+  return isMonthly
+    ? '$' + fmt(annual / 12) + '<div class="planner-sub">($' + fmt(annual) + ')</div>'
+    : '$' + fmt(annual);
+}
+
+function plannerDiffHtml(diff, isMonthly) {
+  if (diff === 0) return '—';
+  const sign = diff > 0 ? '+' : '-';
+  const a = Math.abs(diff);
+  return isMonthly
+    ? sign + '$' + fmt(a / 12) + '<div class="planner-sub">(' + sign + '$' + fmt(a) + ')</div>'
+    : sign + '$' + fmt(a);
+}
+
+// Opens/closes the comment box under a planner row
+function togglePlannerNote(btn) {
+  const row = btn.closest('.planner-row');
+  const noteRow = row && row.querySelector('.planner-note-row');
+  if (!noteRow) return;
+  const show = noteRow.style.display === 'none';
+  noteRow.style.display = show ? '' : 'none';
+  if (show) noteRow.querySelector('input').focus();
+}
+
+const PLANNER_NOTE_ICON = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+
 function renderBudgetPlanner() {
   const year = parseInt(document.getElementById('planner-year').value);
   const thisYear = new Date().getFullYear();
@@ -4074,34 +4113,38 @@ function renderBudgetPlanner() {
     const cats = snapshot.filter(function(c) { return c.group === grp; });
     rowsHtml += '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:700;padding:10px 8px 4px;">' + escHtml(grp) + '</div>';
     cats.forEach(function(c) {
+      const activeCat = state.categories.find(function(ac) { return ac.name === c.name; });
+      const activePeriod = (activeCat && activeCat.period) || c.period || 'monthly';
+      const isMonthly = activePeriod !== 'yearly';
+      const note = (activeCat && activeCat.comment) || '';
+      // Last year's budget as a yearly figure (the snapshot may have used a different period than today)
       const annualBudget = c.period === 'yearly' ? (parseFloat(c.budget)||0) : (parseFloat(c.budget)||0) * 12;
       const actual = actualByCategory[c.name] || 0;
-      const diff = actual - annualBudget;
+      const diff = Math.round((actual - annualBudget) * 100) / 100;
       const over = diff > 0;
-      const activeCat = state.categories.find(function(ac) { return ac.name === c.name; });
-      const note = (activeCat && activeCat.comment) || '';
-      const activePeriod = (activeCat && activeCat.period) || c.period || 'monthly';
-      const isYearly = activePeriod === 'yearly';
-      const activeBudget = activeCat
-        ? (activeCat.period === 'yearly' ? (parseFloat(activeCat.budget)||0) : (parseFloat(activeCat.budget)||0) * 12)
-        : annualBudget;
-      rowsHtml += '<div class="planner-row" style="display:grid;grid-template-columns:1fr 110px 110px 110px 110px;gap:8px;align-items:center;padding:6px 8px;border-radius:var(--radius-sm);' + (over?'background:var(--danger-light);':'') + '">' +
+      // New budget box starts at the current budget, in the item's own period (monthly or yearly)
+      const inputVal = activeCat ? (parseFloat(activeCat.budget) || 0) : (isMonthly ? annualBudget / 12 : annualBudget);
+
+      rowsHtml += '<div class="planner-row planner-grid" style="padding:6px 8px;border-radius:var(--radius-sm);' + (over?'background:var(--danger-light);':'') + '">' +
         '<div style="font-size:13px;font-weight:500;">' + escHtml(c.name) +
-          '<span class="period-badge ' + (isYearly ? 'yearly' : 'monthly') + '">' + (isYearly ? 'Yearly' : 'Monthly') + '</span></div>' +
-        '<div style="text-align:right;font-size:13px;color:var(--muted);">$' + fmt(annualBudget) +
-          (c.period === 'yearly' ? '' : '<div class="planner-sub">$' + fmt(c.budget) + '/mo</div>') + '</div>' +
-        '<div style="text-align:right;font-size:13px;">' + (actual > 0 ? '$'+fmt(actual) : '<span style="color:var(--muted)">—</span>') + '</div>' +
-        '<div style="text-align:right;font-size:13px;font-weight:500;color:' + (over?'var(--danger)':'var(--green-dark)') + ';">' + (diff === 0 ? '—' : (over?'+':'-')+'$'+fmt(Math.abs(diff))) + '</div>' +
+          '<span class="period-badge ' + (isMonthly ? 'monthly' : 'yearly') + '">' + (isMonthly ? 'Monthly' : 'Yearly') + '</span></div>' +
+        '<div style="text-align:right;font-size:13px;color:var(--muted);">' + plannerAmtHtml(annualBudget, isMonthly) + '</div>' +
+        '<div style="text-align:right;font-size:13px;">' + (actual > 0 ? plannerAmtHtml(actual, isMonthly) : '<span style="color:var(--muted)">—</span>') + '</div>' +
+        '<div style="text-align:right;font-size:13px;font-weight:500;color:' + (over?'var(--danger)':'var(--green-dark)') + ';">' + plannerDiffHtml(diff, isMonthly) + '</div>' +
         '<div style="text-align:right;">' +
           '<input type="text" inputmode="decimal" data-math autocomplete="off" class="planner-input" data-name="' + escHtml(c.name) + '" data-period="' + activePeriod + '"' +
-          ' value="' + activeBudget.toFixed(2) + '" min="0" step="0.01"' +
+          ' value="' + inputVal.toFixed(2) + '"' +
           ' style="width:100%;font-size:13px;padding:4px 6px;text-align:right;"' +
           ' oninput="updatePlannerTotals()">' +
-          (isYearly ? '' : '<div class="planner-sub planner-new-sub"></div>') +
+          (isMonthly ? '<div class="planner-sub planner-new-annual"></div>' : '') +
         '</div>' +
-        '<div class="planner-note-row" style="grid-column:1 / -1;">' +
+        '<div style="text-align:center;">' +
+          '<button type="button" class="planner-note-btn' + (note ? ' has' : '') + '" title="Add or edit a comment" onclick="togglePlannerNote(this)">' + PLANNER_NOTE_ICON + '</button>' +
+        '</div>' +
+        '<div class="planner-note-row" style="grid-column:1 / -1;' + (note ? '' : 'display:none;') + '">' +
           '<input type="text" class="planner-comment" data-name="' + escHtml(c.name) + '" maxlength="300" value="' + escHtml(note) + '"' +
-          ' placeholder="Add a comment (shows as a tooltip on the Budget tab)">' +
+          ' placeholder="Add a comment (shows as a tooltip on the Budget tab)"' +
+          ' oninput="this.closest(\'.planner-row\').querySelector(\'.planner-note-btn\').classList.toggle(\'has\', !!this.value.trim())">' +
         '</div>' +
         '</div>';
     });
@@ -4128,19 +4171,24 @@ function updatePlannerTotals() {
   });
   document.querySelectorAll('.planner-input').forEach(function(inp) {
     const val = parseAmount(inp.value) || 0;
-    totalNew += val;
-    const sub = inp.parentNode.querySelector('.planner-new-sub');
-    if (sub) sub.textContent = '= $' + fmt(val / 12) + '/mo';
+    // Monthly items are entered per month; totals are per year
+    totalNew += inp.dataset.period === 'yearly' ? val : val * 12;
+    const sub = inp.parentNode.querySelector('.planner-new-annual');
+    if (sub) sub.textContent = '($' + fmt(val * 12) + ')';
   });
-  const diff = totalNew - totalLastBudget;
+  totalLastBudget = Math.round(totalLastBudget * 100) / 100;
+  totalActual = Math.round(totalActual * 100) / 100;
+  totalNew = Math.round(totalNew * 100) / 100;
+  const diff = Math.round((totalNew - totalLastBudget) * 100) / 100;
   const over = diff > 0;
+  const actualDiff = Math.round((totalActual - totalLastBudget) * 100) / 100;
   document.getElementById('planner-totals').innerHTML =
-    '<div style="display:grid;grid-template-columns:1fr 110px 110px 110px 110px;gap:8px;padding:10px 8px;background:var(--surface-2);border-radius:var(--radius-sm);margin-top:4px;">' +
-    '<div style="font-size:13px;font-weight:700;">Total (annual)</div>' +
+    '<div class="planner-grid" style="padding:10px 8px;background:var(--surface-2);border-radius:var(--radius-sm);margin-top:4px;">' +
+    '<div style="font-size:13px;font-weight:700;">Total (per year)</div>' +
     '<div style="text-align:right;font-size:13px;font-weight:700;">$' + fmt(totalLastBudget) + '</div>' +
     '<div style="text-align:right;font-size:13px;font-weight:700;">$' + fmt(totalActual) + '</div>' +
-    '<div style="text-align:right;font-size:13px;font-weight:700;color:' + (totalActual > totalLastBudget?'var(--danger)':'var(--green-dark)') + ';">' +
-      (totalActual === totalLastBudget ? '—' : (totalActual > totalLastBudget?'+':'-')+'$'+fmt(Math.abs(totalActual-totalLastBudget))) +
+    '<div style="text-align:right;font-size:13px;font-weight:700;color:' + (actualDiff > 0?'var(--danger)':'var(--green-dark)') + ';">' +
+      (actualDiff === 0 ? '—' : (actualDiff > 0?'+':'-')+'$'+fmt(Math.abs(actualDiff))) +
     '</div>' +
     '<div style="text-align:right;font-size:13px;font-weight:700;">' +
       '<div style="color:var(--accent);">$' + fmt(totalNew) + '</div>' +
@@ -4148,6 +4196,7 @@ function updatePlannerTotals() {
         (diff === 0 ? 'unchanged' : (over?'▲ +':'▼ -')+'$'+fmt(Math.abs(diff))+' vs last year') +
       '</div>' +
     '</div>' +
+    '<div></div>' +
     '</div>';
 }
 
@@ -4158,9 +4207,9 @@ async function saveBudgetPlan() {
   const newCategories = state.categories.map(function(c) {
     const input = Array.from(inputs).find(function(inp) { return inp.dataset.name === c.name; });
     if (!input) return c;
-    const annualNew = parseAmount(input.value) || 0;
-    const newBudget = c.period === 'yearly' ? annualNew : annualNew / 12;
-    const out = Object.assign({}, c, { budget: parseFloat(newBudget.toFixed(2)) });
+    // Entered directly in the item's own period (monthly items per month, yearly items per year)
+    const newAmount = parseAmount(input.value) || 0;
+    const out = Object.assign({}, c, { budget: parseFloat(newAmount.toFixed(2)) });
     const cIn = commentInputs.find(function(ci) { return ci.dataset.name === c.name; });
     if (cIn) {
       const text = cIn.value.trim();
