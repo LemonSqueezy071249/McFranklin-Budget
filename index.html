@@ -546,7 +546,7 @@
     </div>
 
     <div style="text-align:center;">
-      <button onclick="fbAuth.signOut().then(()=>window.location.reload())"
+      <button onclick="markDeliberateSignOut('You chose to use a different account.'); fbAuth.signOut().then(()=>window.location.reload())"
         style="background:none;border:none;cursor:pointer;font-size:13px;color:var(--muted);font-family:var(--sans);">
         Sign out and use a different account
       </button>
@@ -888,6 +888,7 @@
       <div style="padding:10px 14px; background:var(--accent-light); border-radius:var(--radius-sm); font-size:13px; color:var(--accent); margin-bottom:1.25rem;">
         Data syncs in real time between all members of your family budget.
       </div>
+      <div id="last-signout-note" style="display:none; font-size:12px; color:var(--muted); margin-bottom:1.25rem;"></div>
 
       <!-- Export -->
       <div style="padding-bottom:1rem; border-bottom:1px solid var(--border); margin-bottom:1rem;">
@@ -941,7 +942,7 @@
     </div>
 
     <div style="margin-top:1.5rem; text-align:center;">
-      <span style="font-size:11px; color:var(--muted);">Nectra v1.55</span>
+      <span style="font-size:11px; color:var(--muted);">Nectra v1.56</span>
     </div>
 
   </div>
@@ -1141,9 +1142,9 @@ const db = {
 
       // Check if the current user is still a member — kick them out if removed
       const currentUid = fbAuth.currentUser?.uid;
-      const members = snap.data().members || {};
-      if (currentUid && !members[currentUid]) {
+      if (currentUid && shouldSignOutRemovedMember(snap, currentUid)) {
         // User has been removed from the family — sign out immediately
+        markDeliberateSignOut('You were removed from the family.');
         fbAuth.signOut().then(() => window.location.reload());
         return;
       }
@@ -1346,11 +1347,133 @@ function friendlyAuthError(e) {
   return map[e.code] || e.message;
 }
 
+// --- Staying signed in ---
+// Firebase keeps the login on this device with no expiry. These helpers protect that
+// saved login, handle a flaky connection at startup, and record why a sign-out happened
+// so an unexpected one can be diagnosed from Settings.
+function recordSignOutReason(reason) {
+  try { localStorage.setItem('nectra_last_signout', JSON.stringify({ reason: reason, at: new Date().toISOString() })); } catch (e) {}
+}
+
+// Call right before a sign-out the user asked for, so it isn't mistaken for a lost login.
+function markDeliberateSignOut(reason) {
+  try { localStorage.removeItem('nectra_signed_in_uid'); } catch (e) {}
+  recordSignOutReason(reason);
+}
+
+// Called when no user is found at startup. If this device was signed in before and the
+// user didn't sign out on purpose, the saved login was lost: note it, with storage status.
+function noteLostLogin() {
+  let had = null;
+  try { had = localStorage.getItem('nectra_signed_in_uid'); } catch (e) {}
+  if (!had) return;
+  try { localStorage.removeItem('nectra_signed_in_uid'); } catch (e) {}
+  const base = 'The saved login disappeared (the browser cleared it, or the session ended).';
+  const finish = function(p) {
+    recordSignOutReason(base + (p === null ? '' : (p ? ' Storage was marked protected.' : ' Storage was not marked protected.')));
+  };
+  if (navigator.storage && navigator.storage.persisted) {
+    navigator.storage.persisted().then(finish, function() { finish(null); });
+  } else {
+    finish(null);
+  }
+}
+
+// Ask the browser not to clear this app's saved data (the saved login lives there).
+async function requestPersistentStorage() {
+  try {
+    if (navigator.storage && navigator.storage.persist) {
+      const already = navigator.storage.persisted ? await navigator.storage.persisted() : false;
+      if (!already) await navigator.storage.persist();
+    }
+  } catch (e) {}
+}
+
+// Only sign someone out for being removed when we're certain: fresh server data, a real
+// member list, and their id definitely missing from it.
+function shouldSignOutRemovedMember(snap, uid) {
+  if (!snap || !snap.exists) return false;
+  const meta = snap.metadata || {};
+  if (meta.fromCache || meta.hasPendingWrites) return false;
+  const members = (snap.data() || {}).members;
+  if (!members || typeof members !== 'object' || Object.keys(members).length === 0) return false;
+  return !members[uid];
+}
+
+// Works out which family a signed-in user belongs to, tolerating a flaky connection.
+// status 'ok'      -> familyId can be used (possibly the one remembered on this device)
+// status 'none'    -> genuinely no family, or they were removed
+// status 'offline' -> couldn't tell and nothing is remembered
+async function resolveFamilyForUser(user) {
+  const cacheKey = 'nectra_family_' + user.uid;
+  const remember = function(id) { try { localStorage.setItem(cacheKey, id); } catch (e) {} };
+  const forget = function() { try { localStorage.removeItem(cacheKey); } catch (e) {} };
+  let familyId = null;
+
+  try {
+    const userSnap = await fbDb.collection('users').doc(user.uid).get();
+    if (userSnap.exists) familyId = userSnap.data().familyId || null;
+  } catch (e) {
+    console.error('Failed to look up user family', e);
+    let cached = null;
+    try { cached = localStorage.getItem(cacheKey); } catch (e2) {}
+    return cached ? { status: 'ok', familyId: cached } : { status: 'offline', familyId: null };
+  }
+
+  if (!familyId) { forget(); return { status: 'none', familyId: null }; }
+
+  try {
+    const famSnap = await fbDb.collection('families').doc(familyId).get();
+    const members = famSnap.exists ? famSnap.data().members : null;
+    if (!members || !members[user.uid]) { forget(); return { status: 'none', familyId: null }; }
+  } catch (e) {
+    if (e && e.code === 'permission-denied') { forget(); return { status: 'none', familyId: null }; }
+    console.warn('Could not verify family membership', e); // network trouble: carry on
+  }
+  remember(familyId);
+  return { status: 'ok', familyId: familyId };
+}
+
+function showConnectionProblemScreen(user) {
+  hideSplash();
+  document.getElementById('signin-screen').style.display = 'none';
+  document.getElementById('app-root').style.display = 'none';
+  let el = document.getElementById('connection-problem-screen');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'connection-problem-screen';
+    el.style.cssText = 'position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:1000;padding:1.5rem;';
+    el.innerHTML = '<div class="onboarding-card" style="max-width:380px;width:100%;text-align:center;">' +
+      '<h2>Can\'t reach Nectra</h2>' +
+      '<p>You\'re still signed in as <strong id="cp-email"></strong>, but your budget couldn\'t be loaded. Check your connection and try again.</p>' +
+      '<button class="btn btn-primary" style="width:100%;margin-bottom:8px;" onclick="window.location.reload()">Try again</button>' +
+      '<button class="btn btn-secondary" style="width:100%;" onclick="signOut()">Sign out</button></div>';
+    document.body.appendChild(el);
+  }
+  const em = document.getElementById('cp-email');
+  if (em) em.textContent = (user && user.email) || '';
+  el.style.display = 'flex';
+}
+
+// Shows the reason for the last sign-out on this device (Settings -> Account)
+function renderLastSignOutNote() {
+  const el = document.getElementById('last-signout-note');
+  if (!el) return;
+  let info = null;
+  try { info = JSON.parse(localStorage.getItem('nectra_last_signout') || 'null'); } catch (e) {}
+  if (!info || !info.reason) { el.style.display = 'none'; return; }
+  const when = new Date(info.at);
+  el.textContent = 'Last signed out on this device' + (isNaN(when) ? '' : ' (' + when.toLocaleString() + ')') + ': ' + info.reason;
+  el.style.display = 'block';
+}
+
 let _explicitSignOut = false;
 function signOut() {
+  markDeliberateSignOut('You tapped Sign out.');
   _explicitSignOut = true;
   fbAuth.signOut();
 }
+// --- end staying signed in ---
 
 // --- Bootstrap ---
 // Fades and removes the splash screen after auth resolves.
@@ -1407,6 +1530,7 @@ function initFirebase() {
         checks++;
         if (fbAuth.currentUser) return; // real user resolved elsewhere — do nothing
         if (checks >= maxChecks) {
+          noteLostLogin();
           hideSplash();
           signinScreen.style.display = 'flex';
           appRoot.style.display = 'none';
@@ -1422,6 +1546,8 @@ function initFirebase() {
       return;
     }
     authResolved = true;
+    try { localStorage.setItem('nectra_signed_in_uid', user.uid); } catch (e) {}
+    requestPersistentStorage();
 
     // We have a confirmed real user — immediately hide the sign-in screen and
     // show the splash/loading state rather than leaving the stale sign-in
@@ -1435,30 +1561,13 @@ function initFirebase() {
       if (splash) { splash.style.display = 'flex'; splash.classList.remove('hiding'); }
     }
 
-    // Look up the user's family from /users/{uid}
-    let familyId = null;
-    try {
-      const userSnap = await fbDb.collection('users').doc(user.uid).get();
-      if (userSnap.exists) {
-        familyId = userSnap.data().familyId;
-      }
-    } catch(e) {
-      console.error('Failed to look up user family', e);
+    // Work out which family this user belongs to (tolerates a flaky connection)
+    const fam = await resolveFamilyForUser(user);
+    if (fam.status === 'offline') {
+      showConnectionProblemScreen(user);
+      return;
     }
-
-    // Verify they're still a member of that family
-    if (familyId) {
-      try {
-        const famSnap = await fbDb.collection('families').doc(familyId).get();
-        if (!famSnap.exists || !famSnap.data().members?.[user.uid]) {
-          // No longer a member — treat as no family
-          familyId = null;
-        }
-      } catch(e) {
-        // Permission denied means they were removed — treat as no family
-        familyId = null;
-      }
-    }
+    let familyId = fam.familyId;
 
     if (!familyId) {
       // User has no family — check for invite in URL, else show no-family screen
@@ -1796,6 +1905,7 @@ function initApp() {
   syncPeriodButtons();
   initWatchedFolders();
   checkForSharedFile();
+  renderLastSignOutNote();
 }
 
 function setTodayDate() {
@@ -4899,7 +5009,7 @@ async function executeDelete() {
             } else {
               // For email/password, prompt for password
               const password = prompt('Please enter your password to confirm account deletion:');
-              if (!password) { await fbAuth.signOut(); window.location.reload(); return; }
+              if (!password) { markDeliberateSignOut('Account deletion was cancelled at the password prompt.'); await fbAuth.signOut(); window.location.reload(); return; }
               const credential = firebase.auth.EmailAuthProvider.credential(user.email, password);
               await user.reauthenticateWithCredential(credential);
             }
@@ -4911,6 +5021,7 @@ async function executeDelete() {
           console.warn('Auth record not deleted:', e.code);
         }
       }
+      markDeliberateSignOut('You deleted your account.');
       await fbAuth.signOut();
       window.location.reload();
 
@@ -4928,6 +5039,7 @@ async function executeDelete() {
       batch.delete(fbDb.collection('families').doc(currentFamilyId));
       members.forEach(uid => batch.delete(fbDb.collection('users').doc(uid)));
       await batch.commit();
+      markDeliberateSignOut('You deleted the family budget.');
       await fbAuth.signOut();
       window.location.reload();
     }
