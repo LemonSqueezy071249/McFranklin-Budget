@@ -613,7 +613,7 @@
     <div id="budget-gauge-wrap">
       <div class="gauge-card">
         <svg viewBox="0 0 200 118" aria-hidden="true">
-          <path d="M 20.00 100.00 A 80 80 0 0 1 134.71 27.92" fill="none" stroke="#34C759" stroke-width="16"/><path d="M 134.71 27.92 A 80 80 0 0 1 162.55 50.12" fill="none" stroke="#FFCC00" stroke-width="16"/><path d="M 162.55 50.12 A 80 80 0 0 1 180.00 100.00" fill="none" stroke="#FF3B30" stroke-width="16"/>
+          <path d="M 20.00 100.00 A 80 80 0 0 1 134.71 27.92" fill="none" stroke="#34C759" stroke-width="16"/><path d="M 134.71 27.92 A 80 80 0 0 1 156.57 43.43" fill="none" stroke="#FFCC00" stroke-width="16"/><path d="M 156.57 43.43 A 80 80 0 0 1 180.00 100.00" fill="none" stroke="#FF3B30" stroke-width="16"/>
           <g id="gauge-needle" class="gauge-needle" style="transform: rotate(0deg);">
             <line x1="100" y1="100" x2="36" y2="100" stroke="#1C1C1E" stroke-width="3.5" stroke-linecap="round"/>
           </g>
@@ -5182,7 +5182,7 @@ function loadGaugePref() {
   if (el) el.checked = gaugeEnabled();
 }
 
-// Green <=90% used, yellow 91-109%, red 110%+. Follows whatever period/filter the dashboard shows.
+// Green <=90% used, yellow 91-104%, red 105%+. Follows whatever period/filter the dashboard shows.
 function updateBudgetGauge(spent, budget) {
   const wrap = document.getElementById('budget-gauge-wrap');
   if (!wrap) return;
@@ -5193,7 +5193,7 @@ function updateBudgetGauge(spent, budget) {
   if (budget > 0) {
     pct = Math.round(spent / budget * 100);
     if (pct <= 90)       { text = 'Live a little!';    color = '#248A3D'; }
-    else if (pct <= 109) { text = 'On Track';          color = '#B7860B'; }
+    else if (pct <= 104) { text = 'On Track';          color = '#B7860B'; }
     else                 { text = 'Spending Freeze!';  color = '#FF3B30'; }
   } else {
     text = 'No budget set'; color = 'var(--muted)';
