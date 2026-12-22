@@ -633,6 +633,7 @@
         <button class="toggle-btn" onclick="setPeriod('monthly')">This month</button>
         <button class="toggle-btn" onclick="setPeriod('lastmonth')">Last month</button>
         <button class="toggle-btn" onclick="setPeriod('ytd')">Year to date</button>
+        <button class="toggle-btn" onclick="setPeriod('thrulast')">Through last month</button>
         <button class="toggle-btn" onclick="setPeriod('yearly')">Full year</button>
         <button class="toggle-btn" onclick="setPeriod('custom')" id="custom-btn">Custom</button>
         <select id="month-picker" style="display:none; font-size:13px; padding:5px 10px; width:auto;" onchange="setCustomMonth(this.value)"></select>
@@ -655,6 +656,7 @@
           <button class="toggle-btn" onclick="setExpPeriod('monthly',event)">This month</button>
           <button class="toggle-btn" onclick="setExpPeriod('lastmonth',event)">Last month</button>
           <button class="toggle-btn" onclick="setExpPeriod('ytd',event)">Year to date</button>
+          <button class="toggle-btn" onclick="setExpPeriod('thrulast',event)">Through last month</button>
           <button class="toggle-btn" onclick="setExpPeriod('yearly',event)">Full year</button>
           <button class="toggle-btn" onclick="setExpPeriod('all',event)">All</button>
           <button class="toggle-btn" onclick="setExpPeriod('custom',event)">Custom</button>
@@ -857,6 +859,7 @@
             <option value="monthly">This month</option>
             <option value="lastmonth">Last month</option>
             <option value="ytd">Year to date</option>
+            <option value="thrulast">Through last month</option>
             <option value="yearly">Full year</option>
             <option value="all">All</option>
           </select>
@@ -1978,6 +1981,19 @@ function switchTab(name, clickedEl) {
 // Controls the dashboard time period (monthly / YTD / full year / custom).
 // setPeriod updates state and re-renders the dashboard.
 // populateMonthPicker fills the custom-month dropdown with the last 24 months.
+// "Through last month": the completed months of the year, leaving out the current month.
+// December -> January-November. In January it covers all of the previous year.
+function getThruLastRange() {
+  const now = new Date();
+  const last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return { year: last.getFullYear(), months: last.getMonth() + 1 };
+}
+
+function isInThruLast(d) {
+  const r = getThruLastRange();
+  return d.getFullYear() === r.year && d.getMonth() < r.months;
+}
+
 function setPeriod(p) {
   // Highlight dashboard buttons
   document.querySelectorAll('#dashboard-controls .toggle-btn').forEach(b => b.classList.remove('active'));
@@ -2022,6 +2038,7 @@ function updatePeriodLabel() {
     if (period === 'lastmonth') return 'Last month (' + months[last.getMonth()] + ' ' + last.getFullYear() + ')';
     if (period === 'yearly')    return 'Full year ' + now.getFullYear();
     if (period === 'ytd')       return 'January - ' + months[now.getMonth()] + ' ' + now.getFullYear();
+    if (period === 'thrulast')  return (last.getMonth() === 0 ? '' : 'January - ') + months[last.getMonth()] + ' ' + last.getFullYear();
     if (period === 'all')       return 'All time';
     if (period === 'custom')    return months[month] + ' ' + year;
     return '';
@@ -2218,6 +2235,7 @@ function getExpFilteredExpenses() {
       if (state.expPeriod === 'monthly'   && !(d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear())) return false;
       if (state.expPeriod === 'lastmonth' && !(d.getMonth()===last.getMonth()&&d.getFullYear()===last.getFullYear())) return false;
       if (state.expPeriod === 'ytd'       && !(d.getFullYear()===now.getFullYear()&&d<=now)) return false;
+      if (state.expPeriod === 'thrulast'  && !isInThruLast(d)) return false;
       if (state.expPeriod === 'yearly'    && d.getFullYear()!==now.getFullYear()) return false;
       if (state.expPeriod === 'custom'    && !(d.getMonth()===state.expMonth&&d.getFullYear()===state.expYear)) return false;
     }
@@ -2250,6 +2268,7 @@ function getFilteredExpenses() {
     if (state.viewPeriod === 'lastmonth') return d.getMonth() === lastMonth.getMonth() && d.getFullYear() === lastMonth.getFullYear();
     if (state.viewPeriod === 'yearly') return d.getFullYear() === now.getFullYear();
     if (state.viewPeriod === 'ytd') return d.getFullYear() === now.getFullYear() && d <= now;
+    if (state.viewPeriod === 'thrulast') return isInThruLast(d);
     if (state.viewPeriod === 'custom') return d.getMonth() === state.viewMonth && d.getFullYear() === state.viewYear;
     return true;
   });
@@ -2259,8 +2278,8 @@ function getBudgetForPeriod(cat) {
   const b = parseFloat(cat.budget) || 0;
   const now = new Date();
   if (state.viewPeriod === 'yearly') return cat.period === 'yearly' ? b : b * 12;
-  if (state.viewPeriod === 'ytd') {
-    const monthsElapsed = now.getMonth() + 1;
+  if (state.viewPeriod === 'ytd' || state.viewPeriod === 'thrulast') {
+    const monthsElapsed = state.viewPeriod === 'thrulast' ? getThruLastRange().months : now.getMonth() + 1;
     return cat.period === 'yearly' ? (b / 12) * monthsElapsed : b * monthsElapsed;
   }
   // monthly, lastmonth, custom all use the single-month budget
@@ -2313,8 +2332,9 @@ function renderDashboard() {
   updateBudgetGauge(totalSpent, totalBudget);
 
   const cards = document.getElementById('summary-cards');
-  const monthsElapsed = now.getMonth() + 1;
-  const ytdNote = state.viewPeriod === 'ytd' ? `<div style="font-size:11px;color:var(--muted);margin-top:3px;">${monthsElapsed} months</div>` : '';
+  const isThruLast = state.viewPeriod === 'thrulast';
+  const monthsElapsed = isThruLast ? getThruLastRange().months : now.getMonth() + 1;
+  const ytdNote = (state.viewPeriod === 'ytd' || isThruLast) ? `<div style="font-size:11px;color:var(--muted);margin-top:3px;">${monthsElapsed} month${monthsElapsed === 1 ? '' : 's'}</div>` : '';
   cards.innerHTML = `
     <div class="summary-card"><div class="label">Budget</div><div class="value">$${fmt(totalBudget)}</div>${ytdNote}</div>
     <div class="summary-card"><div class="label">Spent</div><div class="value ${totalSpent > totalBudget ? 'red' : ''}">$${fmt(totalSpent)}</div>${ytdNote}</div>
@@ -2330,8 +2350,8 @@ function renderDashboard() {
 
     // YTD: compute this month's spend vs monthly budget for context
     let ytdContext = null;
-    if (state.viewPeriod === 'ytd' && thisMonthExpenses) {
-      const monthSpent = thisMonthExpenses.filter(e=>e.category===c.name).reduce((s,e)=>s+(parseFloat(e.amount)||0),0);
+    if (isThruLast || (state.viewPeriod === 'ytd' && thisMonthExpenses)) {
+      const monthSpent = (thisMonthExpenses || []).filter(e=>e.category===c.name).reduce((s,e)=>s+(parseFloat(e.amount)||0),0);
       const monthBudget = c.period === 'yearly' ? (parseFloat(c.budget)||0)/12 : (parseFloat(c.budget)||0);
       const ytdAvgMonthly = monthsElapsed > 0 ? spent / monthsElapsed : 0;
       ytdContext = { monthSpent, monthBudget, ytdAvgMonthly };
@@ -2546,7 +2566,7 @@ function loadUserPrefs() {
 function syncPeriodButtons() {
   const periodLabels = {
     monthly: 'This month', lastmonth: 'Last month',
-    ytd: 'Year to date', yearly: 'Full year',
+    ytd: 'Year to date', thrulast: 'Through last month', yearly: 'Full year',
     all: 'All', custom: 'Custom'
   };
   // Dashboard period buttons
@@ -2610,7 +2630,7 @@ function drillDownToCategory(catName) {
     if (t.textContent.trim() === 'Transactions') t.classList.add('active');
   });
 
-  const periodLabels = { monthly:'This month', lastmonth:'Last month', ytd:'Year to date', yearly:'Full year', all:'All', custom:'Custom' };
+  const periodLabels = { monthly:'This month', lastmonth:'Last month', ytd:'Year to date', thrulast:'Through last month', yearly:'Full year', all:'All', custom:'Custom' };
   document.querySelectorAll('#exp-period-toggle .toggle-btn').forEach(b => {
     b.classList.toggle('active', b.textContent.trim() === (periodLabels[state.expPeriod] || ''));
   });
@@ -2632,6 +2652,7 @@ function drillDownToCategory(catName) {
       if (state.expPeriod === 'monthly')   return d.getMonth()===now.getMonth() && d.getFullYear()===now.getFullYear();
       if (state.expPeriod === 'lastmonth') return d.getMonth()===last.getMonth() && d.getFullYear()===last.getFullYear();
       if (state.expPeriod === 'ytd')       return d.getFullYear()===now.getFullYear() && d<=now;
+      if (state.expPeriod === 'thrulast')  return isInThruLast(d);
       if (state.expPeriod === 'yearly')    return d.getFullYear()===now.getFullYear();
       if (state.expPeriod === 'custom')    return d.getMonth()===state.expMonth && d.getFullYear()===state.expYear;
       return true;
@@ -2647,7 +2668,7 @@ function drillDownToCategory(catName) {
 
     const periodLabel = {
       monthly: 'this month', lastmonth: 'last month',
-      ytd: 'year to date', yearly: 'this year',
+      ytd: 'year to date', thrulast: 'through last month', yearly: 'this year',
       all: 'all time', custom: state.expMonth !== undefined
         ? new Date(state.expYear, state.expMonth).toLocaleString('default', { month: 'long', year: 'numeric' })
         : 'custom period'
