@@ -89,6 +89,34 @@
   .budget-item-row[data-has-note] { box-shadow: inset 3px 0 0 var(--accent-mid); }
   #budget-tooltip { position:fixed; z-index:3000; max-width:280px; background:#1C1C1E; color:#fff; font-size:13px; line-height:1.45; padding:8px 12px; border-radius:var(--radius-sm); box-shadow:var(--shadow-lg); pointer-events:none; display:none; white-space:pre-wrap; }
 
+  /* Card view (Settings -> My Preferences) */
+  .cat-cards { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:10px; }
+  .cat-card { background:var(--surface); border:2px solid transparent; border-radius:var(--radius-lg); box-shadow:var(--shadow-sm); min-height:165px; padding:14px; cursor:pointer; display:flex; flex-direction:column; justify-content:center; text-align:center; user-select:none; -webkit-tap-highlight-color:transparent; transition:background .3s, border-color .3s, box-shadow .15s, transform .1s; }
+  .cat-card:hover { box-shadow:var(--shadow); }
+  .cat-card:active { transform:scale(.985); }
+  .cat-card:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .cc-name { font-size:15px; font-weight:700; letter-spacing:-0.01em; line-height:1.25; overflow-wrap:anywhere; }
+  .cc-body { display:none; margin-top:8px; }
+  .cat-card.revealed { justify-content:flex-start; text-align:left; }
+  .cat-card.revealed .cc-name { font-size:13px; font-weight:600; color:var(--muted); }
+  .cat-card.revealed .cc-body { display:block; }
+  .cc-status { animation:ccIn .35s both; }
+  .cc-amount { font-size:1.5rem; font-weight:800; letter-spacing:-0.02em; line-height:1.15; }
+  .cc-word { font-size:12px; font-weight:600; }
+  .cc-detail { display:flex; justify-content:space-between; gap:8px; font-size:12.5px; color:var(--text-2); margin-top:3px; animation:ccIn .35s .35s both; }
+  .cc-link { display:inline-block; margin-top:8px; font-size:12px; font-weight:600; color:var(--accent); animation:ccIn .35s .55s both; }
+  .cat-card.revealed.ok    { background:var(--green-light); border-color:rgba(52,199,89,.35); }
+  .cat-card.revealed.ok    .cc-status { color:#248A3D; }
+  .cat-card.revealed.warn  { background:var(--warn-light); border-color:rgba(255,149,0,.4); }
+  .cat-card.revealed.warn  .cc-status { color:#B7610A; }
+  .cat-card.revealed.exact { background:var(--accent-light); border-color:rgba(88,86,214,.35); }
+  .cat-card.revealed.exact .cc-status { color:var(--accent); }
+  .cat-card.revealed.over  { background:var(--danger-light); border-color:rgba(255,59,48,.4); }
+  .cat-card.revealed.over  .cc-status { color:var(--danger); }
+  .cat-card.revealed.none  .cc-status { color:var(--muted); }
+  @keyframes ccIn { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+  @media (max-width: 640px) { .cat-cards { grid-template-columns:repeat(2, 1fr); } .cat-card { min-height:160px; padding:12px; } }
+
   /* Optional spending gauge (Settings -> My Preferences) */
   #budget-gauge-wrap { display: none; justify-content: center; margin-bottom: 1.25rem; }
   .gauge-card { background: var(--surface); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); padding: 1rem 1.5rem 1.1rem; width: 100%; max-width: 340px; text-align: center; }
@@ -854,6 +882,13 @@
             <div style="font-size:12px; color:var(--muted);">Show a gauge at the top of the dashboard for how overall spending is tracking against budget</div>
           </div>
         </div>
+        <div class="form-group full" style="flex-direction:row; align-items:center; gap:10px; padding-top:4px;">
+          <input type="checkbox" id="pref-cardview" onchange="saveCardViewPref()" style="width:16px;height:16px;cursor:pointer;accent-color:var(--accent); flex-shrink:0;">
+          <div>
+            <label for="pref-cardview" style="font-size:14px; font-weight:500; cursor:pointer;">Card view</label>
+            <div style="font-size:12px; color:var(--muted);">Show dashboard categories as tiles instead of rows. Tap a tile to see how that category is doing.</div>
+          </div>
+        </div>
     </div>
 
     <div class="settings-section">
@@ -942,7 +977,7 @@
     </div>
 
     <div style="margin-top:1.5rem; text-align:center;">
-      <span style="font-size:11px; color:var(--muted);">Nectra v1.56</span>
+      <span style="font-size:11px; color:var(--muted);">Nectra v1.57</span>
     </div>
 
   </div>
@@ -2306,7 +2341,12 @@ function renderDashboard() {
   });
 
   let html = '';
+  const cardView = cardViewEnabled();
   Object.entries(groups).forEach(([grp, cats]) => {
+    if (cardView) {
+      html += `<div class="group"><div class="group-header">${escHtml(grp)}</div><div class="cat-cards">${cats.map(c => catCardHtml(c)).join('')}</div></div>`;
+      return;
+    }
     html += `<div class="group"><div class="group-header">${grp}</div>`;
     cats.forEach(c => {
       const pct = c.budget > 0 ? (c.spent / c.budget) * 100 : 0;
@@ -2531,6 +2571,7 @@ function populatePrefsUI() {
   set('pref-filter', 'filter', '');
   loadHapticPref();
   loadGaugePref();
+  loadCardViewPref();
 }
 
 function saveUserPrefs() {
@@ -5074,6 +5115,57 @@ function saveHapticPref() {
   localStorage.setItem(prefsKey('haptics'), checked ? 'true' : 'false');
   localStorage.setItem('haptics_enabled', checked ? 'true' : 'false');
   if (checked) navigator.vibrate && navigator.vibrate([25, 50, 25, 50, 25]); // demo pattern
+}
+
+// --- Card view (optional, off by default, per device) ---
+// Shows dashboard categories as tiles. Tap a tile to reveal how it's doing: the
+// over/under first (colored), then budget and spending.
+const _openCatCards = new Set();
+
+function cardViewEnabled() { return localStorage.getItem(prefsKey('cardview')) === 'true'; }
+
+function saveCardViewPref() {
+  const checked = document.getElementById('pref-cardview')?.checked;
+  localStorage.setItem(prefsKey('cardview'), checked ? 'true' : 'false');
+  renderDashboard();
+}
+
+function loadCardViewPref() {
+  const el = document.getElementById('pref-cardview');
+  if (el) el.checked = cardViewEnabled();
+}
+
+function catCardHtml(c) {
+  const hasBudget = c.budget > 0;
+  const pct = hasBudget ? (c.spent / c.budget) * 100 : 0;
+  // Same color rules as the line view: green under 90%, orange 90-99%, blue at 100%, red over
+  const cls = !hasBudget ? 'none' : pct > 100 ? 'over' : Math.round(pct) === 100 ? 'exact' : pct >= 90 ? 'warn' : 'ok';
+  const remain = Math.round((c.budget - c.spent) * 100) / 100;
+  let amount, word;
+  if (!hasBudget)      { amount = '—';                          word = 'no budget set'; }
+  else if (remain < 0) { amount = '$' + fmt(Math.abs(remain));  word = 'over budget'; }
+  else if (remain === 0) { amount = 'On budget';                word = 'right on the dot'; }
+  else                 { amount = '$' + fmt(remain);            word = 'under budget'; }
+  const open = _openCatCards.has(c.name);
+  return '<div class="cat-card ' + cls + (open ? ' revealed' : '') + '" data-cat="' + escHtml(c.name) + '" role="button" tabindex="0" aria-expanded="' + open + '"' +
+      ' onclick="toggleCatCard(this)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();toggleCatCard(this)}">' +
+    '<div class="cc-name">' + escHtml(c.name) + '</div>' +
+    '<div class="cc-body">' +
+      '<div class="cc-status"><div class="cc-amount">' + amount + '</div><div class="cc-word">' + word + '</div></div>' +
+      '<div class="cc-detail"><span>Budget</span><b>$' + fmt(c.budget) + '</b></div>' +
+      '<div class="cc-detail"><span>Spent</span><b>$' + fmt(c.spent) + '</b></div>' +
+      '<span class="cc-link" onclick="event.stopPropagation(); drillDownToCategory(this.closest(\'.cat-card\').dataset.cat)">View transactions →</span>' +
+    '</div>' +
+  '</div>';
+}
+
+function toggleCatCard(el) {
+  const name = el.dataset.cat;
+  const open = !el.classList.contains('revealed');
+  el.classList.toggle('revealed', open);
+  el.setAttribute('aria-expanded', open);
+  if (open) _openCatCards.add(name); else _openCatCards.delete(name);
+  haptic('light');
 }
 
 // --- Spending gauge (optional, off by default, per device) ---
