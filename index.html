@@ -2960,7 +2960,8 @@ async function deleteExpense(idx) {
 // Lets the user divide a single transaction (e.g. a Target run) into
 // multiple categorized lines that must add up to exactly the original amount.
 // openSplit initializes splitState and opens the editor row.
-// renderSplitEditor rebuilds the editor UI each time a line changes.
+// renderSplitEditor builds the editor UI (on open, and when lines are added or removed).
+// refreshSplitEditor updates amounts and totals in place, so typing doesn't lose the cursor.
 // confirmSplit replaces the original transaction with the split rows.
 let splitState = {}; // { idx, total, lines: [{category, amount, memo}] }
 
@@ -2991,19 +2992,14 @@ function renderSplitEditor(idx) {
   const container = document.querySelector(`#split-row-${idx} td`);
   if (!container) return;
   const { total, lines } = splitState;
-  const allocated = lines.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
-  const remaining = total - allocated;
-  const isOver = remaining < -0.005;
-  const isExact = Math.abs(remaining) < 0.005;
-  const remainCls = isOver ? 'over' : isExact ? 'ok' : 'uneven';
 
   let linesHtml = lines.map((l, li) => `
     <div class="split-line" id="split-line-${li}">
       ${createSearchableSelectHTML(`split-cat-${li}`, l.category)}
       <input type="text" inputmode="decimal" data-math autocomplete="off" placeholder="Amount" value="${l.amount}"
         onchange="updateSplitLine(${li},'amount',this.value)"
-        onblur="autoFillLast(${li})" style="font-size: 13px; padding: 6px 9px;">
-      <button class="del-btn" onclick="removeSplitLine(${li})" style="font-size:14px;">✕</button>
+        onblur="autoFillRemainder(${li})" style="font-size: 13px; padding: 6px 9px;">
+      <button class="del-btn" onpointerdown="splitState.skipFill=true" onclick="removeSplitLine(${li})" style="font-size:14px;">✕</button>
     </div>
     <div style="padding:0 0 6px 0;">
       <input type="text" placeholder="Memo (optional)" value="${escHtml(l.memo||'')}"
@@ -3016,18 +3012,17 @@ function renderSplitEditor(idx) {
     <div class="split-header">Split ${totalDisplay} - ${escHtml(state.expenses[idx]?.description || '')}</div>
     ${linesHtml}
     <div class="split-total-row">
-      <button class="split-btn split-btn-add" onclick="addSplitLine()">+ Add line</button>
+      <button class="split-btn split-btn-add" onpointerdown="splitState.skipFill=true" onclick="addSplitLine()">+ Add line</button>
       <span class="text-muted" style="flex:1; font-size:13px;">
-        Allocated: $${fmt(allocated)} &nbsp;*&nbsp;
-        <span class="split-remaining ${remainCls}">
-          ${isExact ? 'Fully allocated' : isOver ? `$${fmt(Math.abs(remaining))} over` : `$${fmt(remaining)} remaining`}
-        </span>
+        Allocated: $<span id="split-allocated"></span> &nbsp;*&nbsp;
+        <span class="split-remaining" id="split-remaining"></span>
       </span>
       <button class="split-btn split-btn-cancel" onclick="closeSplit()">Cancel</button>
-      <button class="split-btn split-btn-confirm" onclick="confirmSplit()" ${isExact ? '' : 'disabled'}>Confirm split</button>
+      <button class="split-btn split-btn-confirm" id="split-confirm" onclick="confirmSplit()">Confirm split</button>
     </div>
   </div>`;
-  
+  refreshSplitEditor();
+
   // Initialize searchable selects for this split editor
   setTimeout(() => {
     lines.forEach((l, li) => {
@@ -3040,30 +3035,56 @@ function renderSplitEditor(idx) {
   }, 0);
 }
 
+// Shows the current amounts and totals without rebuilding the form.
+function refreshSplitEditor() {
+  const { total, lines } = splitState;
+  if (!lines) return;
+  lines.forEach((l, li) => {
+    const input = document.querySelector(`#split-line-${li} input[data-math]`);
+    if (input && input.value !== l.amount) input.value = l.amount;
+  });
+  const allocated = lines.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
+  // Flip the sign for refunds so "over" and "remaining" read correctly for them too
+  const left = (total - allocated) * (total < 0 ? -1 : 1);
+  const isOver = left < -0.005;
+  const isExact = Math.abs(left) < 0.005;
+  document.getElementById('split-allocated').textContent = fmt(allocated);
+  const el = document.getElementById('split-remaining');
+  el.className = 'split-remaining ' + (isOver ? 'over' : isExact ? 'ok' : 'uneven');
+  el.textContent = isExact ? 'Fully allocated' : '$' + fmt(Math.abs(left)) + (isOver ? ' over' : ' remaining');
+  document.getElementById('split-confirm').disabled = !isExact;
+}
+
 function updateSplitLine(li, key, val) {
+  if (!splitState.lines || !splitState.lines[li]) return;
   if (key === 'amount') {
     // Evaluate any math (e.g. 125-21.10) and store the plain result
     const n = parseAmount(val);
     val = isNaN(n) ? '' : n.toFixed(2);
   }
   splitState.lines[li][key] = val;
-  renderSplitEditor(splitState.idx);
+  refreshSplitEditor();
 }
 
-function autoFillLast(li) {
-  // If this is the last line and there's still unallocated amount, fill it in.
+function autoFillRemainder(li) {
+  // Leaving an empty amount box fills in whatever is still unallocated, whichever line
+  // it's on. Waits until it's the only empty box, so the rest can be entered in any order.
   // Works for both positive (expenses) and negative (refunds) totals.
-  const { total, lines } = splitState;
-  if (li !== lines.length - 1) return;
-  const allocatedExcludingLast = lines.slice(0, -1).reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
-  const remaining = total - allocatedExcludingLast;
-  if (Math.abs(remaining) > 0.005 && !lines[li].amount) {
+  // If the other lines already exceed the total, it stays empty so the "over" warning shows.
+  const { total, lines, skipFill } = splitState;
+  splitState.skipFill = false;
+  if (skipFill) return; // on the way to "+ Add line" or a line's ✕, so the split isn't final yet
+  if (!lines || !lines[li] || lines[li].amount) return;
+  if (lines.some((l, i) => i !== li && !l.amount)) return;
+  const remaining = total - lines.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
+  if ((total < 0 ? -remaining : remaining) > 0.005) {
     splitState.lines[li].amount = remaining.toFixed(2);
-    renderSplitEditor(splitState.idx);
+    refreshSplitEditor();
   }
 }
 
 function addSplitLine() {
+  splitState.skipFill = false;
   splitState.lines.push({ category: state.expenses[splitState.idx]?.category || 'Uncategorized', amount: '', memo: '' });
   renderSplitEditor(splitState.idx);
   // Focus the new amount field
@@ -3074,6 +3095,7 @@ function addSplitLine() {
 }
 
 function removeSplitLine(li) {
+  splitState.skipFill = false;
   if (splitState.lines.length <= 2) return; // keep at least 2
   splitState.lines.splice(li, 1);
   renderSplitEditor(splitState.idx);
