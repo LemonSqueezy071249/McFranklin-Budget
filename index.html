@@ -265,6 +265,7 @@
   .filter-editor-row { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem; margin-bottom: 10px; transition: opacity 0.15s; }
   .filter-editor-row.dragging { opacity: 0.35; }
   .filter-editor-row.drag-over-item { border-top: 2px solid var(--accent); }
+  .filter-editor-row.drag-over-below { border-bottom: 2px solid var(--accent); }
   .filter-editor-row h4 { font-size: 13px; font-weight: 600; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
   .filter-cat-grid { display: flex; flex-wrap: wrap; gap: 6px; }
   .filter-cat-check { display: flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
@@ -297,6 +298,7 @@
   .rule-row:hover .rule-drag-handle { color: var(--muted); }
   .rule-row.dragging { opacity: 0.35; }
   .rule-row.drag-over-rule { border-top: 2px solid var(--accent); }
+  .rule-row.drag-over-below { border-bottom: 2px solid var(--accent); }
   @media (max-width: 640px) { .rule-row { grid-template-columns: 24px 1fr 150px 36px; } .rule-row .rule-cat-col { display: none; } }
   .budget-group-block { background: var(--surface); border-radius: var(--radius); margin-bottom: 12px; overflow: hidden; box-shadow: var(--shadow-sm); }
   .budget-group-header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: var(--surface-2); border-bottom: 1px solid var(--border); }
@@ -308,10 +310,18 @@
   .budget-item-row:hover { background: var(--surface-2); }
   .budget-item-row.dragging { opacity: 0.35; background: var(--accent-light); }
   .budget-item-row.drag-over-item { border-top: 2px solid var(--accent); }
+  .budget-item-row.drag-over-below { border-bottom: 2px solid var(--accent); }
   .budget-group-block.drag-over-group { border: 2px solid var(--accent-mid); background: var(--accent-light); }
   .budget-group-block.dragging-group { opacity: 0.4; }
   .item-drag-handle { color: var(--border-strong); font-size: 14px; cursor: grab; text-align: center; transition: color 0.15s; }
   .budget-item-row:hover .item-drag-handle { color: var(--muted); }
+  /* Touch dragging: the handles must not scroll the page or select text */
+  .drag-handle, .item-drag-handle, .rule-drag-handle { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  @media (pointer: coarse) {
+    .item-drag-handle, .rule-drag-handle { padding: 8px 4px; font-size: 16px; color: var(--muted); }
+    .budget-group-header .drag-handle { padding: 8px; margin: -8px 0 -8px -8px; }
+  }
+  #touch-drag-ghost { position: fixed; z-index: 9999; pointer-events: none; max-width: 240px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--accent); color: white; font-size: 13px; font-weight: 600; box-shadow: var(--shadow-lg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .budget-item-row input { padding: 5px 8px; font-size: 13px; }
   .budget-item-row select { padding: 5px 8px; font-size: 13px; }
   .group-add-btn { font-size: 12.5px; color: var(--accent); background: none; border: none; cursor: pointer; padding: 8px 14px 10px; font-family: var(--sans); font-weight: 600; display: block; }
@@ -3248,6 +3258,23 @@ function renderRulesEditor() {
   el.innerHTML = html;
 }
 
+// --- Row drop position (rules, budget items, filters) ---
+// Dropping on the top half of a row places the dragged row above it, bottom half below it.
+function isBelowMiddle(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  return e.clientY > r.top + r.height / 2;
+}
+function markDropSide(e, aboveClass) {
+  const below = isBelowMiddle(e);
+  e.currentTarget.classList.toggle(aboveClass, !below);
+  e.currentTarget.classList.toggle('drag-over-below', below);
+}
+// Where the dragged row ends up once it has been taken out of the list
+function dropIndex(fromIdx, targetIdx, below) {
+  const idx = targetIdx + (below ? 1 : 0);
+  return fromIdx < idx ? idx - 1 : idx;
+}
+
 let ruleDragSrc = null;
 function onRuleDragStart(e, i) {
   ruleDragSrc = i;
@@ -3256,21 +3283,21 @@ function onRuleDragStart(e, i) {
 }
 function onRuleDragOver(e) {
   e.preventDefault();
-  e.currentTarget.classList.add('drag-over-rule');
+  markDropSide(e, 'drag-over-rule');
 }
-function onRuleDragLeave(e) { e.currentTarget.classList.remove('drag-over-rule'); }
+function onRuleDragLeave(e) { e.currentTarget.classList.remove('drag-over-rule', 'drag-over-below'); }
 function onRuleDrop(e, targetIdx) {
   e.preventDefault();
-  e.currentTarget.classList.remove('drag-over-rule');
+  e.currentTarget.classList.remove('drag-over-rule', 'drag-over-below');
   if (ruleDragSrc === null || ruleDragSrc === targetIdx) return;
+  const newIdx = dropIndex(ruleDragSrc, targetIdx, isBelowMiddle(e));
   const moved = state.rules.splice(ruleDragSrc, 1)[0];
-  const newIdx = ruleDragSrc < targetIdx ? targetIdx - 1 : targetIdx;
   state.rules.splice(newIdx, 0, moved);
   ruleDragSrc = null;
   renderRulesEditor();
 }
 function onRuleDragEnd(e) {
-  e.currentTarget.classList.remove('dragging', 'drag-over-rule');
+  e.currentTarget.classList.remove('dragging', 'drag-over-rule', 'drag-over-below');
   ruleDragSrc = null;
 }
 
@@ -4566,28 +4593,128 @@ function onItemDragStart(e, catIdx) {
 function onItemDragOver(e) {
   if (!dragSrc || dragSrc.type !== 'item') return;
   e.preventDefault(); e.stopPropagation();
-  e.currentTarget.classList.add('drag-over-item');
+  markDropSide(e, 'drag-over-item');
 }
-function onItemDragLeave(e) { e.currentTarget.classList.remove('drag-over-item'); }
+function onItemDragLeave(e) { e.currentTarget.classList.remove('drag-over-item', 'drag-over-below'); }
 function onItemDrop(e, targetIdx, targetGrp) {
   e.preventDefault(); e.stopPropagation();
-  e.currentTarget.classList.remove('drag-over-item');
+  e.currentTarget.classList.remove('drag-over-item', 'drag-over-below');
   if (!dragSrc || dragSrc.type !== 'item') return;
   const fromIdx = dragSrc.catIndex;
   if (fromIdx === targetIdx) return;
+  const newTarget = dropIndex(fromIdx, targetIdx, isBelowMiddle(e));
   const item = state.categories.splice(fromIdx, 1)[0];
   item.group = targetGrp;
-  const newTarget = fromIdx < targetIdx ? targetIdx - 1 : targetIdx;
   state.categories.splice(newTarget, 0, item);
   renderBudgetEditor();
 }
 function onDragEnd(e) {
   e.currentTarget.style.opacity = '';
-  document.querySelectorAll('.drag-over-group,.drag-over-item,.dragging,.dragging-group').forEach(el => {
-    el.classList.remove('drag-over-group','drag-over-item','dragging','dragging-group');
+  document.querySelectorAll('.drag-over-group,.drag-over-item,.drag-over-below,.dragging,.dragging-group').forEach(el => {
+    el.classList.remove('drag-over-group','drag-over-item','drag-over-below','dragging','dragging-group');
   });
   dragSrc = null;
 }
+
+// --- Touch dragging (phones and tablets) ---
+// Browsers don't reliably fire drag events for a finger, so this turns touches on a
+// drag handle into the same dragstart/dragover/drop/dragend events a mouse produces.
+// Covers budget groups, budget items, import rules and dashboard filters.
+(function() {
+  const HANDLES = '.drag-handle, .item-drag-handle, .rule-drag-handle';
+  const EDGE = 80; // px from the top/bottom of the screen where auto-scroll starts
+  let drag = null;
+
+  function fire(el, type, at, related) {
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'dataTransfer', { value: {} });
+    Object.defineProperty(ev, 'relatedTarget', { value: related || null });
+    Object.defineProperty(ev, 'clientX', { value: at.x });
+    Object.defineProperty(ev, 'clientY', { value: at.y });
+    el.dispatchEvent(ev);
+    return ev.defaultPrevented; // true on dragover = this spot accepts the drop
+  }
+
+  function scrollerFor(el) {
+    for (let n = el.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      if (/(auto|scroll)/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight) return n;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function findTouch(e) {
+    return Array.from(e.changedTouches).find(t => t.identifier === drag.id);
+  }
+
+  function update() {
+    drag.ghost.style.left = Math.max(8, Math.min(drag.x + 16, window.innerWidth - drag.ghost.offsetWidth - 8)) + 'px';
+    drag.ghost.style.top = Math.max(8, drag.y - 48) + 'px';
+    const over = document.elementFromPoint(drag.x, drag.y);
+    if (drag.over && drag.over !== over) fire(drag.over, 'dragleave', drag, over);
+    drag.over = over;
+    drag.canDrop = over ? fire(over, 'dragover', drag) : false;
+  }
+
+  function tick() {
+    if (!drag) return;
+    let dy = 0;
+    if (drag.y < EDGE) dy = -Math.ceil((EDGE - drag.y) / 8);
+    else if (drag.y > window.innerHeight - EDGE) dy = Math.ceil((drag.y - window.innerHeight + EDGE) / 8);
+    if (dy && drag.moved) {
+      const before = drag.scroller.scrollTop;
+      drag.scroller.scrollTop = before + dy;
+      if (drag.scroller.scrollTop !== before) update();
+    }
+    drag.raf = requestAnimationFrame(tick);
+  }
+
+  function onMove(e) {
+    const t = findTouch(e);
+    if (!t) return;
+    e.preventDefault();
+    drag.x = t.clientX; drag.y = t.clientY; drag.moved = true;
+    update();
+  }
+
+  function finish(e, dropped) {
+    if (!findTouch(e)) return;
+    const d = drag;
+    drag = null;
+    cancelAnimationFrame(d.raf);
+    d.ghost.remove();
+    document.removeEventListener('touchmove', onMove);
+    document.removeEventListener('touchend', onEnd);
+    document.removeEventListener('touchcancel', onCancel);
+    if (dropped && d.moved && d.over && d.canDrop) { fire(d.over, 'drop', d); haptic('light'); }
+    else if (d.over) fire(d.over, 'dragleave', d);
+    fire(d.handle, 'dragend', d);
+  }
+  function onEnd(e) { finish(e, true); }
+  function onCancel(e) { finish(e, false); }
+
+  document.addEventListener('touchstart', function(e) {
+    const handle = e.target.closest && e.target.closest(HANDLES);
+    if (!handle || drag || e.touches.length > 1) return;
+    e.preventDefault(); // no scrolling, long-press menu or click from the handle
+    // Commit any field still being typed in, since dropping redraws the list
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    const t = e.changedTouches[0];
+    const row = handle.closest('.budget-item-row, .budget-group-header, .rule-row, .filter-editor-row');
+    const input = row && row.querySelector('input[type=text]');
+    const ghost = document.createElement('div');
+    ghost.id = 'touch-drag-ghost';
+    ghost.textContent = (input && input.value) || 'Moving…';
+    document.body.appendChild(ghost);
+    drag = { id: t.identifier, handle, ghost, x: t.clientX, y: t.clientY, over: null, canDrop: false, moved: false, scroller: scrollerFor(handle) };
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onEnd);
+    document.addEventListener('touchcancel', onCancel);
+    fire(handle, 'dragstart', drag);
+    haptic('light');
+    update();
+    drag.raf = requestAnimationFrame(tick);
+  }, { passive: false });
+})();
 
 // --- Save Budgets ---
 async function saveBudgets() {
@@ -4660,24 +4787,24 @@ function onFilterDragStart(e, fi) {
 function onFilterDragOver(e, fi) {
   if (filterDragSrc === null || filterDragSrc === fi) return;
   e.preventDefault();
-  e.currentTarget.classList.add('drag-over-item');
+  markDropSide(e, 'drag-over-item');
 }
 function onFilterDragLeave(e) {
-  e.currentTarget.classList.remove('drag-over-item');
+  e.currentTarget.classList.remove('drag-over-item', 'drag-over-below');
 }
 function onFilterDrop(e, targetIdx) {
   e.preventDefault();
-  e.currentTarget.classList.remove('drag-over-item');
+  e.currentTarget.classList.remove('drag-over-item', 'drag-over-below');
   if (filterDragSrc === null || filterDragSrc === targetIdx) return;
+  const newIdx = dropIndex(filterDragSrc, targetIdx, isBelowMiddle(e));
   const moved = state.filters.splice(filterDragSrc, 1)[0];
-  const newIdx = filterDragSrc < targetIdx ? targetIdx - 1 : targetIdx;
   state.filters.splice(newIdx, 0, moved);
   filterDragSrc = null;
   renderFiltersEditor();
 }
 function onFilterDragEnd(e) {
   document.querySelectorAll('.filter-editor-row').forEach(r => {
-    r.classList.remove('dragging', 'drag-over-item');
+    r.classList.remove('dragging', 'drag-over-item', 'drag-over-below');
   });
   filterDragSrc = null;
 }
