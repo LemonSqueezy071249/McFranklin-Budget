@@ -225,6 +225,10 @@
   .sync-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 12px; border-radius: 20px; font-weight: 500; background: var(--surface); color: var(--muted); border: 1px solid var(--border); }
   .sync-status.syncing { background: var(--accent-light); color: var(--accent); border-color: rgba(88,86,214,0.18); }
   .sync-status.synced { background: var(--green-light); color: var(--green-dark); border-color: rgba(57,161,90,0.2); }
+  .sync-status.failed { background: var(--danger-light); color: var(--danger); border-color: var(--danger); }
+  #save-banner { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 1001; display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 24px); padding: 12px 16px; border-radius: var(--radius); box-shadow: var(--shadow-lg); font-size: 13.5px; font-weight: 500; color: white; background: #C4281E; }
+  #save-banner.slow { background: #8A5A00; }
+  #save-banner button { flex-shrink: 0; border: none; border-radius: var(--radius-sm); padding: 8px 12px; font-family: var(--sans); font-size: 13px; font-weight: 600; background: white; color: #C4281E; cursor: pointer; }
   .sync-status .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .settings-section { background: var(--surface); border-radius: var(--radius-lg); padding: 1.5rem 1.75rem; margin-bottom: 1.5rem; box-shadow: var(--shadow-sm); }
   .settings-section h2 { font-size: 1.1rem; font-weight: 700; margin-bottom: 0.25rem; letter-spacing: -0.02em; }
@@ -1161,18 +1165,22 @@ let currentFamilyId = null;
 
 // Points to the data sub-object within the family doc
 const db = {
+  // Every save goes through trackSave so failures and slow saves show the save banner.
   async saveExpenses(expenses) {
-    await familyRef.update({ 'data.expenses': expenses });
+    await trackSave('expenses', () => familyRef.update({ 'data.expenses': expenses }));
   },
   async saveBudgets(categories, groupOrder) {
-    await familyRef.update({ 'data.categories': categories, 'data.groupOrder': groupOrder || [] });
+    await trackSave('budgets', () => familyRef.update({ 'data.categories': categories, 'data.groupOrder': groupOrder || [] }));
+  },
+  async saveBudgetHistory(history) {
+    await trackSave('budgetHistory', () => familyRef.update({ 'data.budgetHistory': history }));
   },
   async saveRules(rules) {
-    await familyRef.update({ 'data.rules': rules });
+    await trackSave('rules', () => familyRef.update({ 'data.rules': rules }));
   },
   async saveFilters(filters) {
     const clean = filters.map(f => { const { _open, ...rest } = f; return rest; });
-    await familyRef.update({ 'data.filters': clean });
+    await trackSave('filters', () => familyRef.update({ 'data.filters': clean }));
   },
 
   // Loads all data from the family doc
@@ -1211,56 +1219,144 @@ const db = {
   }
 };
 
-// Applies raw Firestore data object to state and localStorage
+// Applies raw Firestore data object to state and localStorage.
+// Anything still saving, or that failed to save, is left alone so the server's older
+// copy can't wipe out the change before it's retried.
 function applyFirestoreData(data) {
-  if (Array.isArray(data.expenses)) {
+  if (Object.keys(saves).some(isUnsaved)) heldServerData = data;
+  if (Array.isArray(data.expenses) && !isUnsaved('expenses')) {
     state.expenses = data.expenses.map(e => ({ ...e, amount: parseFloat(e.amount)||0 }));
     localStorage.setItem('budget_expenses', JSON.stringify(state.expenses));
   }
-  if (Array.isArray(data.categories) && data.categories.length > 0) {
+  if (Array.isArray(data.categories) && data.categories.length > 0 && !isUnsaved('budgets')) {
     state.categories = data.categories;
     localStorage.setItem('budget_cats', JSON.stringify(state.categories));
   }
-  if (Array.isArray(data.groupOrder) && data.groupOrder.length > 0) {
+  if (Array.isArray(data.groupOrder) && data.groupOrder.length > 0 && !isUnsaved('budgets')) {
     state.groupOrder = data.groupOrder;
     localStorage.setItem('budget_group_order', JSON.stringify(state.groupOrder));
   }
-  if (Array.isArray(data.rules)) {
+  if (Array.isArray(data.rules) && !isUnsaved('rules')) {
     state.rules = data.rules;
     localStorage.setItem('budget_rules', JSON.stringify(state.rules));
   }
-  if (Array.isArray(data.filters)) {
+  if (Array.isArray(data.filters) && !isUnsaved('filters')) {
     state.filters = data.filters;
     localStorage.setItem('budget_filters', JSON.stringify(state.filters));
   }
-  if (data.budgetHistory && typeof data.budgetHistory === 'object') {
+  if (data.budgetHistory && typeof data.budgetHistory === 'object' && !isUnsaved('budgetHistory')) {
     state.budgetHistory = data.budgetHistory;
   }
 }
 
-// Helper to sync updates to Firestore in the background.
-let pendingSyncs = 0;
+// --- Save tracking ---
+// Tracks each kind of save (expenses, budgets, ...) so the app can say honestly whether
+// changes reached the server. Shows a banner when a save fails or is taking a while.
+// While offline, Firestore neither succeeds nor fails, it just waits, hence the "slow" state.
+const SLOW_SAVE_MS = 8000;
+const saves = {};          // kind -> { pending, seq, failed, slow }
+let heldServerData = null; // server data that arrived while something was unsaved
+let saveSession = 0;       // bumped on sign-out so old saves can't affect the next account
 
-function setSyncStatus() {
-  const el = document.getElementById('sync-indicator');
-  if (!el) return;
-  if (pendingSyncs > 0) {
-    el.className = 'sync-status syncing';
-    el.innerHTML = `<span class="dot"></span>Syncing ${pendingSyncs} change${pendingSyncs===1?'':'s'}…`;
-  } else {
-    el.className = 'sync-status synced';
-    el.innerHTML = `<span class="dot"></span>All changes synced`;
+function isUnsaved(kind) {
+  const k = saves[kind];
+  return !!k && (k.pending > 0 || k.failed);
+}
+
+async function trackSave(kind, write) {
+  const k = saves[kind] || (saves[kind] = { pending: 0, seq: 0, failed: false, slow: false });
+  const seq = ++k.seq;
+  const session = saveSession;
+  k.pending++;
+  heldServerData = null; // older than the change being saved now
+  setSyncStatus();
+  const timer = setTimeout(() => {
+    if (session === saveSession) { k.slow = true; setSyncStatus(); }
+  }, SLOW_SAVE_MS);
+  let ok = false;
+  try {
+    await write();
+    ok = true;
+  } finally {
+    clearTimeout(timer);
+    if (session === saveSession) {
+      k.pending--;
+      // Each save sends the full current list, so only the newest one's result matters
+      if (seq === k.seq) k.failed = !ok;
+      if (!k.pending) k.slow = false;
+      applyHeldServerData();
+      setSyncStatus();
+    }
   }
 }
 
-function backgroundSave(savePromise) {
-  pendingSyncs = Math.max(0, pendingSyncs + 1);
-  setSyncStatus();
-  savePromise.finally(() => {
-    pendingSyncs = Math.max(0, pendingSyncs - 1);
-    setSyncStatus();
-  }).catch(e => console.warn('Sync failed', e));
+function applyHeldServerData() {
+  if (!heldServerData || Object.keys(saves).some(isUnsaved)) return;
+  const data = heldServerData;
+  heldServerData = null;
+  const before = JSON.stringify([state.expenses, state.categories]);
+  applyFirestoreData(data);
+  if (JSON.stringify([state.expenses, state.categories]) === before) return;
+  renderDashboard();
+  renderExpenseTable();
+  renderBudgetEditor();
+  populateCategorySelect();
 }
+
+function retryFailedSaves() {
+  const again = {
+    expenses:      () => db.saveExpenses(state.expenses),
+    budgets:       () => db.saveBudgets(state.categories, state.groupOrder),
+    budgetHistory: () => db.saveBudgetHistory(state.budgetHistory),
+    rules:         () => db.saveRules(state.rules),
+    filters:       () => db.saveFilters(state.filters)
+  };
+  Object.keys(saves).filter(kind => saves[kind].failed).forEach(kind => backgroundSave(again[kind]()));
+}
+
+function resetSaveTracking() {
+  saveSession++;
+  Object.keys(saves).forEach(kind => delete saves[kind]);
+  heldServerData = null;
+  setSyncStatus();
+}
+
+function setSyncStatus() {
+  const all = Object.values(saves);
+  const pending = all.reduce((n, k) => n + k.pending, 0);
+  const failed = all.some(k => k.failed && !k.pending);
+  const slow = all.some(k => k.slow);
+
+  const el = document.getElementById('sync-indicator');
+  if (el) {
+    el.className = 'sync-status ' + (failed ? 'failed' : pending ? 'syncing' : 'synced');
+    el.innerHTML = '<span class="dot"></span>' +
+      (failed ? 'Some changes not saved' : pending ? `Syncing ${pending} change${pending===1?'':'s'}…` : 'All changes synced');
+  }
+
+  let banner = document.getElementById('save-banner');
+  if (!failed && !slow) { if (banner) banner.remove(); return; }
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'save-banner';
+    banner.setAttribute('role', 'alert');
+    document.body.appendChild(banner);
+  }
+  banner.className = failed ? 'failed' : 'slow';
+  banner.innerHTML = failed
+    ? '<span>Your latest changes didn\'t save. Keep Nectra open and try again.</span><button onclick="retryFailedSaves()">Try again</button>'
+    : '<span>Still saving. Check your connection and keep Nectra open until this goes away.</span>';
+}
+
+// For callers that don't wait on the save. trackSave has already recorded any failure.
+function backgroundSave(savePromise) {
+  savePromise.catch(e => console.warn('Sync failed', e));
+}
+
+// Warn before closing the page while the banner is up (most phones ignore this)
+window.addEventListener('beforeunload', e => {
+  if (Object.values(saves).some(k => k.failed || k.slow)) { e.preventDefault(); e.returnValue = ''; }
+});
 
 // --- Auth ---
 function signInWithGoogle() {
@@ -1565,6 +1661,7 @@ function initFirebase() {
         signinScreen.style.display = 'flex';
         appRoot.style.display = 'none';
         state.connected = false;
+        resetSaveTracking();
         setConnStatus(false);
         if (headerSignout) headerSignout.style.display = 'none';
         _explicitSignOut = false;
@@ -1583,6 +1680,7 @@ function initFirebase() {
           signinScreen.style.display = 'flex';
           appRoot.style.display = 'none';
           state.connected = false;
+          resetSaveTracking();
           setConnStatus(false);
           if (headerSignout) headerSignout.style.display = 'none';
         } else {
@@ -1859,7 +1957,7 @@ async function renderFamilyMembers() {
           ${uid === currentUid
             ? '<span style="font-size:12px;color:var(--muted);">You</span>'
             : isOwner && m.role !== 'owner'
-              ? `<button class="del-btn" onclick="removeFamilyMember('${uid}', '${escHtml(m.displayName || m.email)}')" title="Remove from family">✕</button>`
+              ? `<button class="del-btn" onclick="removeFamilyMember('${uid}', '${escJs(m.displayName || m.email)}')" title="Remove from family">✕</button>`
               : ''}
         </div>
       </div>`).join('');
@@ -1956,9 +2054,14 @@ function initApp() {
   renderLastSignOutNote();
 }
 
+// YYYY-MM-DD in the device's own time zone. (toISOString uses UTC, which is already
+// tomorrow during the evening in the US.)
+function localDateStr(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
 function setTodayDate() {
-  const d = new Date();
-  document.getElementById('exp-date').value = d.toISOString().split('T')[0];
+  document.getElementById('exp-date').value = localDateStr(new Date());
 }
 
 // saveSheetUrl removed - using Firestore now
@@ -2172,7 +2275,7 @@ function renderCatFilterOptions() {
       Clear filter
     </div>`,
     ...cats.map(c => `
-      <div onclick="setCategoryFilter('${escHtml(c.name)}')"
+      <div onclick="setCategoryFilter('${escJs(c.name)}')"
         style="padding:7px 10px;cursor:pointer;font-size:13px;border-radius:var(--radius-sm);font-weight:${c.name===current?'600':'400'};color:${c.name===current?'var(--accent)':'var(--text)'};"
         onmouseover="this.style.background='var(--surface-2)'" onmouseout="this.style.background=''">
         ${escHtml(c.name)}${c.name===current?' ✓':''}
@@ -2231,7 +2334,7 @@ function renderExpFilterChips() {
   const el = document.getElementById('exp-filter-chips');
   if (!el) return;
   el.innerHTML = state.filters.map(f =>
-    `<button class="filter-chip ${state.expFilter===f.name?'active':''}" onclick="setExpFilter('${escHtml(f.name)}',event)">${escHtml(f.name)}</button>`
+    `<button class="filter-chip ${state.expFilter===f.name?'active':''}" onclick="setExpFilter('${escJs(f.name)}',event)">${escHtml(f.name)}</button>`
   ).join('');
 }
 
@@ -2307,7 +2410,7 @@ function renderFilterBar() {
   if (!bar) return;
   let html = `<button class="filter-chip ${!state.activeFilter ? 'active' : ''}" onclick="setFilter(null)">All</button>`;
   state.filters.forEach(f => {
-    html += `<button class="filter-chip ${state.activeFilter === f.name ? 'active' : ''}" onclick="setFilter('${escHtml(f.name)}')">${escHtml(f.name)}</button>`;
+    html += `<button class="filter-chip ${state.activeFilter === f.name ? 'active' : ''}" onclick="setFilter('${escJs(f.name)}')">${escHtml(f.name)}</button>`;
   });
   bar.innerHTML = html;
 }
@@ -2399,7 +2502,7 @@ function renderDashboard() {
 
       html += `<div class="cat-row">
         <div class="cat-name">
-          <span class="cat-name-link" onclick="drillDownToCategory('${escHtml(c.name)}')" title="View transactions">${escHtml(c.name)}</span>
+          <span class="cat-name-link" onclick="drillDownToCategory('${escJs(c.name)}')" title="View transactions">${escHtml(c.name)}</span>
           <div class="sub">${c.period}</div>${ytdHtml}
         </div>
         <div class="progress-wrap">
@@ -2433,7 +2536,7 @@ function renderDashboard() {
     });
 
     const rows = Object.entries(byLabel).map(([label, info]) => `
-      <div class="cat-row" style="opacity:0.75;" onclick="drillDownToCategory('${escHtml(info.retired ? label : '')}')">
+      <div class="cat-row" style="opacity:0.75;" onclick="drillDownToCategory('${escJs(info.retired ? label : '')}')">
         <div class="cat-name">
           <span style="cursor:${info.retired?'pointer':'default'};${info.retired?'':'color:var(--warn)'}">${escHtml(label)}</span>
           <div class="sub">${info.count} transaction${info.count!==1?'s':''} · no budget set</div>
@@ -2705,7 +2808,7 @@ function drillDownToCategory(catName) {
     breadcrumb.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;">
         <div style="display:flex;align-items:center;gap:8px;">
-          <button onclick="returnToBudget('${escHtml(catName)}')"
+          <button onclick="returnToBudget('${escJs(catName)}')"
             style="background:none;border:none;cursor:pointer;font-family:var(--sans);font-size:13px;color:var(--accent);padding:0;font-weight:500;">
             ← Dashboard
           </button>
@@ -3981,7 +4084,7 @@ async function importQFX() {
   renderExpenseTable();
 
   if (state.connected) {
-    try { await db.saveExpenses(state.expenses); } catch(e) { console.warn('Sync failed', e); }
+    backgroundSave(db.saveExpenses(state.expenses));
   }
 
   if (importBtn) { importBtn.disabled = false; importBtn.textContent = 'Import Rows'; importBtn.onclick = importCSV; }
@@ -4020,12 +4123,43 @@ function cancelCSV() {
   state._watchedPendingKey = null;
 }
 
+// Splits CSV text into rows of cells. Commas, line breaks and doubled quotes ("")
+// inside a quoted cell are kept as part of that cell.
+function parseCSVText(text) {
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  const endCell = () => { row.push(cell.trim()); cell = ''; };
+  const endRow  = () => { endCell(); if (row.some(c => c)) rows.push(row); row = []; };
+  text = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch !== '"') cell += ch;
+      else if (text[i + 1] === '"') { cell += '"'; i++; }
+      else quoted = false;
+    }
+    else if (ch === '"' && !cell.trim()) { quoted = true; cell = ''; }
+    else if (ch === ',') endCell();
+    else if (ch === '\n') endRow();
+    else cell += ch;
+  }
+  // A quote that never closes would swallow the rest of the file, so read it plainly instead
+  if (quoted) return text.split('\n').filter(l => l.trim()).map(l => l.split(',').map(c => c.trim().replace(/^"|"$/g, '')));
+  endRow();
+  return rows;
+}
+
 function parseCSV(file) {
   const reader = new FileReader();
   reader.onload = (e) => {
-    const lines = e.target.result.split('\n').filter(l => l.trim());
-    state.csvHeaders = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g,''));
-    state.csvRows = lines.slice(1).map(l => l.split(',').map(c => c.trim().replace(/^"|"$/g,'')));
+    const rows = parseCSVText(e.target.result);
+    if (rows.length < 2) { alert('No transactions found in this file.'); return; }
+    state.csvHeaders = rows[0];
+    state.csvRows = rows.slice(1);
+    // A bank file (QFX) previewed and then cancelled leaves the button pointed at that file
+    state.qfxTransactions = null;
+    const importBtn = document.getElementById('import-btn');
+    if (importBtn) importBtn.onclick = importCSV;
     showCSVMapper();
   };
   reader.readAsText(file);
@@ -4182,7 +4316,8 @@ async function importCSV() {
     if (isNaN(amount) || amount === 0) continue;
     const dateRaw = row[di]||'';
     let date = '';
-    try { const d = new Date(dateRaw); if (!isNaN(d)) date = d.toISOString().split('T')[0]; } catch{}
+    if (/^\d{4}-\d{2}-\d{2}/.test(dateRaw)) date = dateRaw.slice(0, 10);
+    else { const d = new Date(dateRaw); if (!isNaN(d)) date = localDateStr(d); }
     if (!date) date = dateRaw;
     const description = row[dci]||'';
     const ruleMatch = applyRules(description);
@@ -4447,7 +4582,7 @@ async function saveBudgetPlan() {
     localStorage.setItem('budget_cats', JSON.stringify(state.categories));
     if (state.connected) {
       await db.saveBudgets(state.categories, state.groupOrder);
-      await familyRef.update({ 'data.budgetHistory': state.budgetHistory });
+      await db.saveBudgetHistory(state.budgetHistory);
     }
     renderBudgetEditor();
     renderDashboard();
@@ -4478,22 +4613,22 @@ function renderBudgetEditor() {
     html += `<div class="budget-group-block" data-group="${escHtml(grp)}"
       ondragover="onGroupDragOver(event)"
       ondragleave="onGroupDragLeave(event)"
-      ondrop="onGroupDrop(event,'${escHtml(grp)}')"
+      ondrop="onGroupDrop(event,'${escJs(grp)}')"
       ondragend="onDragEnd(event)">
       <div class="budget-group-header">
-        <span class="drag-handle" title="Drag to reorder group" draggable="true" ondragstart="onGroupDragStart(event,'${escHtml(grp)}')">⠿</span>
+        <span class="drag-handle" title="Drag to reorder group" draggable="true" ondragstart="onGroupDragStart(event,'${escJs(grp)}')">⠿</span>
         <input class="budget-group-name-input" type="text" value="${escHtml(grp)}"
-          onchange="renameGroup('${escHtml(grp)}',this.value)"
+          onchange="renameGroup('${escJs(grp)}',this.value)"
           onclick="event.stopPropagation()"
           placeholder="Group name">
-        <button class="group-del-btn" onclick="deleteGroup('${escHtml(grp)}')">Remove group</button>
+        <button class="group-del-btn" onclick="deleteGroup('${escJs(grp)}')">Remove group</button>
       </div>
       <div class="budget-group-body" data-group="${escHtml(grp)}">`;
     cats.forEach(c => {
       html += `<div class="budget-item-row" data-cat-index="${c._i}" data-group="${escHtml(grp)}"${c.comment ? ' data-has-note' : ''}
           ondragover="onItemDragOver(event)"
           ondragleave="onItemDragLeave(event)"
-          ondrop="onItemDrop(event,${c._i},'${escHtml(grp)}')"
+          ondrop="onItemDrop(event,${c._i},'${escJs(grp)}')"
           ondragend="onDragEnd(event)">
         <span class="item-drag-handle" title="Drag to reorder" draggable="true" ondragstart="onItemDragStart(event,${c._i})">⠿</span>
         <input type="text" value="${escHtml(c.name)}" onchange="updateCat(${c._i},'name',this.value)" placeholder="Category name">
@@ -4506,7 +4641,7 @@ function renderBudgetEditor() {
       </div>`;
     });
     html += `</div>
-      <button class="group-add-btn" onclick="addCategoryToGroup('${escHtml(grp)}')">+ Add item to ${escHtml(grp)}</button>
+      <button class="group-add-btn" onclick="addCategoryToGroup('${escJs(grp)}')">+ Add item to ${escHtml(grp)}</button>
     </div>`;
   });
   el.innerHTML = html;
@@ -4524,7 +4659,7 @@ function updateCat(i, key, val) {
       // Apply the rename to all matching transactions
       state.expenses.forEach(e => { if (e.category === oldName) e.category = val; });
       localStorage.setItem('budget_expenses', JSON.stringify(state.expenses));
-      if (state.connected) db.saveExpenses(state.expenses).catch(() => {});
+      if (state.connected) backgroundSave(db.saveExpenses(state.expenses));
     }
   }
   state.categories[i][key] = key === 'budget' ? parseAmount(val)||0 : val;
@@ -4788,7 +4923,7 @@ function renderFiltersEditor() {
       ${isOpen ? `<div class="filter-cat-grid" style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
         ${state.categories.map(c => `
           <label class="filter-cat-check">
-            <input type="checkbox" ${(f.categories||[]).includes(c.name)?'checked':''} onchange="toggleFilterCat(${fi},'${escHtml(c.name)}',this.checked)">
+            <input type="checkbox" ${(f.categories||[]).includes(c.name)?'checked':''} onchange="toggleFilterCat(${fi},'${escJs(c.name)}',this.checked)">
             <span>${escHtml(c.name)}</span>
           </label>`).join('')}
       </div>` : ''}
@@ -4962,7 +5097,7 @@ function renderWatchedFoldersList() {
     return '<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);">' +
       '<div style="display:flex;align-items:center;gap:8px;"><span style="font-size:1.2rem;">📁</span>' +
       '<span style="font-size:14px;font-weight:500;">' + escHtml(f.name) + '</span></div>' +
-      '<button class="del-btn" onclick="removeWatchedFolder(' + JSON.stringify(f.name) + ')">✕</button>' +
+      '<button class="del-btn" onclick="removeWatchedFolder(\'' + escJs(f.name) + '\')">✕</button>' +
       '</div>';
   }).join('');
 }
@@ -5131,7 +5266,7 @@ function exportToCSV() {
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url  = URL.createObjectURL(blob);
   const a    = document.createElement('a');
-  const date = new Date().toISOString().split('T')[0];
+  const date = localDateStr(new Date());
   a.href = url;
   a.download = 'nectra-export-' + date + '.csv';
   a.click();
@@ -5599,6 +5734,9 @@ document.addEventListener('keydown', e => {
   document.addEventListener('scroll', hide, true);
 })();
 
+// escJs: for a name inside quotes in an inline handler, e.g. onclick="fn('${escJs(name)}')".
+// escHtml alone isn't enough there, since an apostrophe would end the string early.
+function escJs(s) { return escHtml(String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n')); }
 function escHtml(s) { return (s||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); }
 
 // fmt: formats a number as a 2-decimal dollar amount string (no $ sign).
