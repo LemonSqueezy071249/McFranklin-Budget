@@ -81,6 +81,11 @@
   .planner-sub { font-size:11px; font-weight:400; color:var(--muted); line-height:1.3; margin-top:1px; }
   .planner-grid { display:grid; grid-template-columns:minmax(130px,1fr) 118px 118px 118px 126px 64px; gap:8px; align-items:center; }
   .planner-scroll { overflow-x:auto; }
+  .planner-goal { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; margin-bottom:1rem; }
+  .planner-goal input { font-size:13px; padding:6px 10px; text-align:right; }
+  #planner-goal-status { display:none; position:sticky; top:-1.75rem; z-index:5; font-size:13px; font-weight:600; border-radius:var(--radius-sm); padding:10px 12px; margin-bottom:1rem; background:var(--surface); box-shadow:var(--shadow-sm); border-left:4px solid var(--accent); }
+  #planner-goal-status.over { border-left-color:var(--danger); }
+  #planner-goal-status.even { border-left-color:var(--green); }
   .planner-inner { min-width:740px; }
   .planner-note-btn { background:none; border:none; cursor:pointer; color:var(--muted); padding:5px 8px; border-radius:var(--radius-sm); line-height:0; opacity:.75; }
   .planner-note-btn:hover { opacity:1; background:var(--surface-2); }
@@ -1040,16 +1045,34 @@
       <label class="field-label" style="white-space:nowrap;">Compare year:</label>
       <select id="planner-year" onchange="renderBudgetPlanner()" style="width:auto; font-size:13px; padding:6px 10px;"></select>
       <span style="font-size:13px; color:var(--muted);">vs. current budget</span>
+      <label id="planner-estimate-wrap" style="display:none; align-items:center; gap:8px; font-size:13px; font-weight:500; cursor:pointer;">
+        <input type="checkbox" id="planner-estimate" onchange="togglePlannerEstimate()" style="width:15px;height:15px;cursor:pointer;accent-color:var(--accent);">
+        Estimate full year
+      </label>
     </div>
     <div id="planner-notice" style="display:none; font-size:13px; border-radius:var(--radius-sm); padding:8px 12px; margin:-0.75rem 0 1.25rem;"></div>
     <p style="font-size:12px; color:var(--muted); margin:-0.5rem 0 1rem;"><span class="period-badge monthly" style="margin-left:0;">Monthly</span> items are shown per month with the yearly amount in parentheses, and you enter their new budget per month. <span class="period-badge yearly" style="margin-left:0;">Yearly</span> items are shown and entered as a yearly amount. Totals are per year.</p>
+
+    <!-- Goal for the new budget's total, e.g. after a raise -->
+    <div class="planner-goal">
+      <div style="width:150px;">
+        <label class="field-label" for="planner-goal-total" id="planner-goal-label">Total goal (per year)</label>
+        <input type="text" inputmode="decimal" data-math autocomplete="off" id="planner-goal-total" oninput="setPlannerGoal('total')">
+      </div>
+      <div style="width:110px;">
+        <label class="field-label" for="planner-goal-pct">Change %</label>
+        <input type="text" autocomplete="off" id="planner-goal-pct" placeholder="e.g. 3" oninput="setPlannerGoal('pct')">
+      </div>
+      <span id="planner-goal-base" style="font-size:12px; color:var(--muted); padding-bottom:8px;"></span>
+    </div>
+    <div id="planner-goal-status" role="status"></div>
 
     <!-- Table (header, rows and totals scroll sideways together on narrow screens) -->
     <div class="planner-scroll"><div class="planner-inner">
     <div id="planner-table-header" class="planner-grid" style="padding:0 8px 8px; border-bottom:1.5px solid var(--border); margin-bottom:4px;">
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;">Category</div>
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:right;">Last budget</div>
-      <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:right;">Actual spent</div>
+      <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:right;" id="planner-actual-head">Actual spent</div>
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:right;">Difference</div>
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:right;">New budget</div>
       <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:700;text-align:center;">Comment</div>
@@ -4431,11 +4454,126 @@ function togglePlannerNote(btn) {
 
 const PLANNER_NOTE_ICON = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
 
+// --- Planner: spending totals and full-year estimate ---
+// Returns { byCat, canEstimate, estimated, fromMonth, thisMonth } for a year. With "Estimate full year"
+// on, each monthly category gets its average over the completed months filled in for this
+// month and any later ones. A month that already has more than the average keeps its real
+// amount. Yearly categories are never estimated.
+function plannerActuals(year) {
+  const now = new Date();
+  const thisMonth = now.getMonth();
+  const months = {}; // category -> 12 monthly totals
+  let fromMonth = 12; // first month with any transactions, so untracked months don't drag averages down
+  state.expenses.forEach(function(e) {
+    if (!e.date || !e.category) return;
+    const d = new Date(e.date + 'T12:00:00');
+    if (d.getFullYear() !== year) return;
+    fromMonth = Math.min(fromMonth, d.getMonth());
+    if (!months[e.category]) months[e.category] = new Array(12).fill(0);
+    months[e.category][d.getMonth()] += parseFloat(e.amount) || 0;
+  });
+
+  const canEstimate = year === now.getFullYear() && fromMonth < thisMonth;
+  const estimated = canEstimate && !!document.getElementById('planner-estimate')?.checked;
+  const sum = function(list) { return list.reduce(function(a, b) { return a + b; }, 0); };
+  const byCat = {};
+  Object.keys(months).forEach(function(name) {
+    const m = months[name];
+    const cat = state.categories.find(function(c) { return c.name === name; }) || plannerSnapshot(year).find(function(c) { return c.name === name; });
+    if (!estimated || !cat || cat.period === 'yearly') { byCat[name] = sum(m); return; }
+    const avg = sum(m.slice(fromMonth, thisMonth)) / (thisMonth - fromMonth);
+    byCat[name] = sum(m.slice(0, thisMonth)) +
+      sum(m.slice(thisMonth).map(function(amt) { return avg > 0 ? Math.max(amt, avg) : (amt || avg); }));
+  });
+  return { byCat, canEstimate, estimated, fromMonth, thisMonth };
+}
+
+function plannerSnapshot(year) {
+  return (state.budgetHistory && state.budgetHistory[year]) || state.categories;
+}
+
+// Redraws with or without the estimate, keeping any new budgets and comments already typed
+function togglePlannerEstimate() {
+  const fields = function() { return Array.from(document.querySelectorAll('.planner-input, .planner-comment')); };
+  const typed = fields().map(function(el) { return el.value; });
+  renderBudgetPlanner();
+  fields().forEach(function(el, i) {
+    el.value = typed[i];
+    if (el.classList.contains('planner-comment')) el.dispatchEvent(new Event('input'));
+  });
+  updatePlannerTotals();
+}
+
+// --- Planner: total goal ---
+// The goal is a yearly total to plan toward. Typing a % works it out from the current
+// budget's total, and typing a total works out the %. Remembered on this device per plan year.
+function plannerGoalKey() {
+  return prefsKey('plannerGoal_' + (parseInt(document.getElementById('planner-year').value) + 1));
+}
+
+function currentBudgetTotal() {
+  return Math.round(state.categories.reduce(function(s, c) {
+    const b = parseFloat(c.budget) || 0;
+    return s + (c.period === 'yearly' ? b : b * 12);
+  }, 0) * 100) / 100;
+}
+
+function setPlannerGoal(from) {
+  const totalEl = document.getElementById('planner-goal-total');
+  const pctEl = document.getElementById('planner-goal-pct');
+  const base = currentBudgetTotal();
+  if (from === 'pct') {
+    const pct = parseFloat(pctEl.value.replace('%', ''));
+    totalEl.value = isNaN(pct) || !base ? '' : (base * (1 + pct / 100)).toFixed(2);
+  } else {
+    showPlannerGoalPct();
+  }
+  const goal = parseAmount(totalEl.value);
+  if (goal > 0) localStorage.setItem(plannerGoalKey(), String(goal));
+  else localStorage.removeItem(plannerGoalKey());
+  updatePlannerTotals();
+}
+
+function showPlannerGoalPct() {
+  const goal = parseAmount(document.getElementById('planner-goal-total').value);
+  const base = currentBudgetTotal();
+  document.getElementById('planner-goal-pct').value =
+    goal > 0 && base ? String(Math.round((goal / base - 1) * 10000) / 100) : '';
+}
+
+function loadPlannerGoal() {
+  const year = parseInt(document.getElementById('planner-year').value);
+  const saved = parseFloat(localStorage.getItem(plannerGoalKey()));
+  document.getElementById('planner-goal-label').textContent = (year + 1) + ' total goal';
+  document.getElementById('planner-goal-total').value = saved > 0 ? saved.toFixed(2) : '';
+  document.getElementById('planner-goal-total').placeholder = currentBudgetTotal().toFixed(2);
+  document.getElementById('planner-goal-base').textContent = 'Current budget: $' + fmt(currentBudgetTotal()) + ' per year';
+  showPlannerGoalPct();
+}
+
+function updatePlannerGoalStatus(totalNew) {
+  const el = document.getElementById('planner-goal-status');
+  const goal = parseAmount(document.getElementById('planner-goal-total').value);
+  if (!(goal > 0)) { el.style.display = 'none'; return; }
+  const left = Math.round((goal - totalNew) * 100) / 100;
+  // Monthly budgets are whole cents, so a year can land a few cents off the goal
+  const even = Math.abs(left) < 0.12;
+  el.style.display = 'block';
+  el.className = even ? 'even' : left < 0 ? 'over' : '';
+  el.textContent = (even ? 'Goal met' : '$' + fmt(Math.abs(left)) + (left < 0 ? ' over goal' : ' left to assign') +
+    ' ($' + fmt(Math.abs(left) / 12) + ' per month)') + ' · Planned $' + fmt(totalNew) + ' of $' + fmt(goal);
+}
+
 function renderBudgetPlanner() {
   const year = parseInt(document.getElementById('planner-year').value);
   const thisYear = new Date().getFullYear();
   document.getElementById('planner-subtitle').textContent =
     'Comparing ' + year + ' budget vs ' + year + ' actual spending — adjust your budget for ' + (year + 1);
+
+  const actuals = plannerActuals(year);
+  document.getElementById('planner-estimate-wrap').style.display = actuals.canEstimate ? 'flex' : 'none';
+  document.getElementById('planner-actual-head').textContent = actuals.estimated ? 'Estimated spent' : 'Actual spent';
+  loadPlannerGoal();
 
   const notice = document.getElementById('planner-notice');
   if (notice) {
@@ -4443,7 +4581,12 @@ function renderBudgetPlanner() {
       notice.textContent = 'No transactions found for ' + year + ', so spending shows as blank. Pick a year that has transactions.';
       notice.style.cssText += ';display:block;background:var(--warn-light);color:var(--warn);';
     } else if (year === thisYear) {
-      notice.textContent = year + ' is still in progress, so spending is year to date compared with a full-year budget.';
+      const mon = function(m) { return new Date(year, m, 1).toLocaleString('default', { month: 'long' }); };
+      const range = function(a, b) { return a === b ? mon(a) : mon(a) + '–' + mon(b); };
+      notice.textContent = actuals.estimated
+        ? 'Monthly items are estimated for the full year: ' + range(actuals.fromMonth, actuals.thisMonth - 1) + ' spending, plus that average for ' +
+          range(actuals.thisMonth, 11) + ' (or the real amount if it\'s already higher). Yearly items show only what\'s been spent.'
+        : year + ' is still in progress, so spending is year to date compared with a full-year budget.';
       notice.style.cssText += ';display:block;background:var(--accent-light);color:var(--accent);';
     } else {
       notice.style.display = 'none';
@@ -4453,13 +4596,7 @@ function renderBudgetPlanner() {
   const snapshot = (state.budgetHistory && state.budgetHistory[year])
     ? state.budgetHistory[year] : state.categories;
 
-  const actualByCategory = {};
-  state.expenses.forEach(function(e) {
-    if (!e.date || !e.category) return;
-    const d = new Date(e.date + 'T12:00:00');
-    if (d.getFullYear() !== year) return;
-    actualByCategory[e.category] = (actualByCategory[e.category] || 0) + (parseFloat(e.amount) || 0);
-  });
+  const actualByCategory = actuals.byCat;
 
   const groups = [];
   snapshot.forEach(function(c) { if (!groups.includes(c.group)) groups.push(c.group); });
@@ -4513,13 +4650,7 @@ function renderBudgetPlanner() {
 function updatePlannerTotals() {
   const year = parseInt(document.getElementById('planner-year').value);
   const snapshot = (state.budgetHistory && state.budgetHistory[year]) || state.categories;
-  const actualByCategory = {};
-  state.expenses.forEach(function(e) {
-    if (!e.date || !e.category) return;
-    const d = new Date(e.date + 'T12:00:00');
-    if (d.getFullYear() !== year) return;
-    actualByCategory[e.category] = (actualByCategory[e.category] || 0) + (parseFloat(e.amount) || 0);
-  });
+  const actualByCategory = plannerActuals(year).byCat;
   let totalLastBudget = 0, totalActual = 0, totalNew = 0;
   snapshot.forEach(function(c) {
     totalLastBudget += c.period === 'yearly' ? (parseFloat(c.budget)||0) : (parseFloat(c.budget)||0) * 12;
@@ -4535,6 +4666,7 @@ function updatePlannerTotals() {
   totalLastBudget = Math.round(totalLastBudget * 100) / 100;
   totalActual = Math.round(totalActual * 100) / 100;
   totalNew = Math.round(totalNew * 100) / 100;
+  updatePlannerGoalStatus(totalNew);
   const diff = Math.round((totalNew - totalLastBudget) * 100) / 100;
   const over = diff > 0;
   const actualDiff = Math.round((totalActual - totalLastBudget) * 100) / 100;
