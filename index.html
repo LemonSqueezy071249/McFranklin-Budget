@@ -81,6 +81,9 @@
   .planner-sub { font-size:11px; font-weight:400; color:var(--muted); line-height:1.3; margin-top:1px; }
   .planner-grid { display:grid; grid-template-columns:minmax(130px,1fr) 118px 118px 118px 126px 64px; gap:8px; align-items:center; }
   .planner-scroll { overflow-x:auto; }
+  .budget-draft-note { display:flex; align-items:center; gap:12px; flex-wrap:wrap; font-size:13px; border-radius:var(--radius-sm); padding:8px 12px; margin-bottom:1rem; background:var(--green-light); color:var(--green-dark); }
+  .budget-draft-note:empty { display:none; }
+  .budget-draft-note button { background:none; border:none; padding:0; font-family:var(--sans); font-size:13px; font-weight:600; color:inherit; text-decoration:underline; cursor:pointer; }
   .planner-goal { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; margin-bottom:1rem; }
   .planner-goal input { font-size:13px; padding:6px 10px; text-align:right; }
   #planner-goal-status { display:none; position:sticky; top:-1.75rem; z-index:5; font-size:13px; font-weight:600; border-radius:var(--radius-sm); padding:10px 12px; margin-bottom:1rem; background:var(--surface); box-shadow:var(--shadow-sm); border-left:4px solid var(--accent); }
@@ -1014,6 +1017,7 @@
         </div>
       </div>
       <p class="text-sm text-muted" style="margin-bottom:1.25rem;">Set budgets, organize into groups, and drag to reorder. Changes sync to Firestore.</p>
+      <div id="budget-draft-note" class="budget-draft-note"></div>
       <div style="display:grid; grid-template-columns:28px 1fr 120px 120px 36px; gap:8px; padding:0 10px; margin-bottom:4px;">
         <div></div>
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:500;">Category name</div>
@@ -1053,6 +1057,8 @@
     <div id="planner-notice" style="display:none; font-size:13px; border-radius:var(--radius-sm); padding:8px 12px; margin:-0.75rem 0 1.25rem;"></div>
     <p style="font-size:12px; color:var(--muted); margin:-0.5rem 0 1rem;"><span class="period-badge monthly" style="margin-left:0;">Monthly</span> items are shown per month with the yearly amount in parentheses, and you enter their new budget per month. <span class="period-badge yearly" style="margin-left:0;">Yearly</span> items are shown and entered as a yearly amount. Totals are per year.</p>
 
+    <div id="planner-draft-note" class="budget-draft-note"></div>
+
     <!-- Goal for the new budget's total, e.g. after a raise -->
     <div class="planner-goal">
       <div style="width:150px;">
@@ -1085,8 +1091,9 @@
     </div></div>
 
     <!-- Save -->
-    <div style="margin-top:1.5rem; display:flex; gap:10px; align-items:center;">
-      <button class="btn btn-primary" onclick="saveBudgetPlan()">Save as new budget</button>
+    <div style="margin-top:1.5rem; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+      <button class="btn btn-primary" id="planner-save-draft" onclick="saveBudgetDraft()"></button>
+      <button class="btn btn-secondary" onclick="saveBudgetPlan()">Save and use now</button>
       <button class="btn btn-secondary" onclick="closeBudgetPlanner()">Cancel</button>
       <div id="planner-save-status"></div>
     </div>
@@ -1158,6 +1165,7 @@ let state = {
   sortCol: 'date',
   sortDir: 'desc',
   budgetHistory: {},
+  budgetDraft: null, // next year's budget, waiting for January 1
   csvRows: [],
   csvHeaders: [],
   connected: false
@@ -1198,6 +1206,9 @@ const db = {
   async saveBudgetHistory(history) {
     await trackSave('budgetHistory', () => familyRef.update({ 'data.budgetHistory': history }));
   },
+  async saveBudgetDraft(draft) {
+    await trackSave('budgetDraft', () => familyRef.update({ 'data.budgetDraft': draft || null }));
+  },
   async saveRules(rules) {
     await trackSave('rules', () => familyRef.update({ 'data.rules': rules }));
   },
@@ -1229,9 +1240,9 @@ const db = {
       }
 
       const raw = snap.data().data || {};
-      const prev = JSON.stringify({ e: state.expenses.length, c: state.categories.length });
+      const prev = JSON.stringify({ e: state.expenses.length, c: state.categories.map(c => [c.name, c.budget, c.period]) });
       applyFirestoreData(raw);
-      const next = JSON.stringify({ e: state.expenses.length, c: state.categories.length });
+      const next = JSON.stringify({ e: state.expenses.length, c: state.categories.map(c => [c.name, c.budget, c.period]) });
       if (prev !== next) {
         renderDashboard();
         renderExpenseTable();
@@ -1269,6 +1280,10 @@ function applyFirestoreData(data) {
   }
   if (data.budgetHistory && typeof data.budgetHistory === 'object' && !isUnsaved('budgetHistory')) {
     state.budgetHistory = data.budgetHistory;
+  }
+  if (!isUnsaved('budgetDraft')) {
+    state.budgetDraft = data.budgetDraft || null;
+    renderBudgetDraftNote();
   }
 }
 
@@ -1331,6 +1346,7 @@ function retryFailedSaves() {
     expenses:      () => db.saveExpenses(state.expenses),
     budgets:       () => db.saveBudgets(state.categories, state.groupOrder),
     budgetHistory: () => db.saveBudgetHistory(state.budgetHistory),
+    budgetDraft:   () => db.saveBudgetDraft(state.budgetDraft),
     rules:         () => db.saveRules(state.rules),
     filters:       () => db.saveFilters(state.filters)
   };
@@ -1788,6 +1804,7 @@ function initFirebase() {
       populateCategorySelect();
       populatePrefsUI();
       renderFamilyMembers();
+      startBudgetDraftIfDue();
     }).catch(e => console.error('Failed to load data', e));
 
     db.listenForChanges();
@@ -4401,8 +4418,9 @@ function openBudgetPlanner() {
     opt.textContent = y + (y === thisYear ? ' (this year)' : '') + ' · ' + n + ' transaction' + (n === 1 ? '' : 's');
     sel.appendChild(opt);
   }
-  // Default to last year; if it has no transactions, use the most recent year that does
-  let def = thisYear - 1;
+  // Default to last year, or to this year once it's time to plan the next one (October on,
+  // or when a draft is waiting). If that has no transactions, use the most recent year that does.
+  let def = (state.budgetDraft || new Date().getMonth() >= 9) ? thisYear : thisYear - 1;
   if (!counts[def]) {
     for (let y = thisYear; y >= thisYear - 5; y--) { if (counts[y]) { def = y; break; } }
   }
@@ -4575,6 +4593,16 @@ function renderBudgetPlanner() {
   document.getElementById('planner-actual-head').textContent = actuals.estimated ? 'Estimated spent' : 'Actual spent';
   loadPlannerGoal();
 
+  // The Jan 1 option is only for planning next year, i.e. when looking at this year
+  const planningNext = year === thisYear;
+  const draftBtn = document.getElementById('planner-save-draft');
+  draftBtn.style.display = planningNext ? '' : 'none';
+  draftBtn.textContent = 'Save and start Jan 1, ' + (thisYear + 1);
+  const draft = planningNext ? state.budgetDraft : null;
+  document.getElementById('planner-draft-note').innerHTML = draft
+    ? '<span>New budget shows your saved ' + draft.year + ' draft. It starts January 1.</span><button type="button" onclick="deleteBudgetDraft()">Delete draft</button>'
+    : '';
+
   const notice = document.getElementById('planner-notice');
   if (notice) {
     if (!(plannerYearCounts()[year] || 0)) {
@@ -4609,14 +4637,16 @@ function renderBudgetPlanner() {
       const activeCat = state.categories.find(function(ac) { return ac.name === c.name; });
       const activePeriod = (activeCat && activeCat.period) || c.period || 'monthly';
       const isMonthly = activePeriod !== 'yearly';
-      const note = (activeCat && activeCat.comment) || '';
+      const drafted = activeCat && draft && draft.categories.find(function(dc) { return dc.name === c.name; });
+      const note = drafted ? (drafted.comment || '') : ((activeCat && activeCat.comment) || '');
       // Last year's budget as a yearly figure (the snapshot may have used a different period than today)
       const annualBudget = c.period === 'yearly' ? (parseFloat(c.budget)||0) : (parseFloat(c.budget)||0) * 12;
       const actual = actualByCategory[c.name] || 0;
       const diff = Math.round((actual - annualBudget) * 100) / 100;
       const over = diff > 0;
-      // New budget box starts at the current budget, in the item's own period (monthly or yearly)
-      const inputVal = activeCat ? (parseFloat(activeCat.budget) || 0) : (isMonthly ? annualBudget / 12 : annualBudget);
+      // New budget box starts at the draft if there is one, otherwise the current budget,
+      // in the item's own period (monthly or yearly)
+      const inputVal = drafted ? inPeriod(drafted, activePeriod) : activeCat ? (parseFloat(activeCat.budget) || 0) : (isMonthly ? annualBudget / 12 : annualBudget);
 
       rowsHtml += '<div class="planner-row planner-grid" style="padding:6px 8px;border-radius:var(--radius-sm);' + (over?'background:var(--danger-light);':'') + '">' +
         '<div style="font-size:13px;font-weight:500;">' + escHtml(c.name) +
@@ -4688,11 +4718,11 @@ function updatePlannerTotals() {
     '</div>';
 }
 
-async function saveBudgetPlan() {
-  const btn = document.querySelector('[onclick="saveBudgetPlan()"]');
+// The current categories with the planner's new budgets and comments applied
+function plannerCategories() {
   const inputs = document.querySelectorAll('.planner-input');
   const commentInputs = Array.from(document.querySelectorAll('.planner-comment'));
-  const newCategories = state.categories.map(function(c) {
+  return state.categories.map(function(c) {
     const input = Array.from(inputs).find(function(inp) { return inp.dataset.name === c.name; });
     if (!input) return c;
     // Entered directly in the item's own period (monthly items per month, yearly items per year)
@@ -4705,22 +4735,133 @@ async function saveBudgetPlan() {
     }
     return out;
   });
+}
+
+async function saveBudgetPlan() {
+  const btn = document.querySelector('[onclick="saveBudgetPlan()"]');
+  const year = parseInt(document.getElementById('planner-year').value);
+  const thisYear = new Date().getFullYear();
+  const dropDraft = year === thisYear && !!state.budgetDraft;
+  if (year === thisYear && !confirm('Use this budget starting now?\n\nIt replaces your current budget for the rest of ' + thisYear +
+      (dropDraft ? ', and your saved ' + state.budgetDraft.year + ' draft will be deleted.' : '.') +
+      ' To wait until January, use "Save and start Jan 1" instead.')) return;
+  const newCategories = plannerCategories();
   await btnSave(btn, async function() {
-    const year = parseInt(document.getElementById('planner-year').value);
     if (!state.budgetHistory) state.budgetHistory = {};
-    // Snapshot current budget before overwriting
-    state.budgetHistory[year] = state.categories.map(function(c) { return Object.assign({}, c); });
+    // Snapshot the current budget before overwriting. A finished year keeps the snapshot it
+    // already has, otherwise adjusting the new budget would replace last year's record.
+    if (year === thisYear || !state.budgetHistory[year]) {
+      state.budgetHistory[year] = state.categories.map(function(c) { return Object.assign({}, c); });
+    }
     state.categories = newCategories;
     localStorage.setItem('budget_cats', JSON.stringify(state.categories));
     if (state.connected) {
       await db.saveBudgets(state.categories, state.groupOrder);
       await db.saveBudgetHistory(state.budgetHistory);
+      if (dropDraft) { state.budgetDraft = null; await db.saveBudgetDraft(null); }
     }
     renderBudgetEditor();
     renderDashboard();
   }, { successLabel: 'Budget saved', resetMs: 2000 });
   setTimeout(closeBudgetPlanner, 2600);
 }
+
+// --- Next year's budget draft ---
+// "Save and start Jan 1" stores the planned amounts next to the current budget without
+// touching it. The first time anyone in the family opens Nectra in the new year, the draft
+// becomes the budget and the old one is kept as last year's history.
+function inPeriod(c, period) {
+  const b = parseFloat(c.budget) || 0;
+  if ((c.period === 'yearly') === (period === 'yearly')) return b;
+  return period === 'yearly' ? b * 12 : b / 12;
+}
+
+async function saveBudgetDraft() {
+  if (!state.connected) { alert('Sign in to save a draft.'); return; }
+  const draft = {
+    year: new Date().getFullYear() + 1,
+    categories: plannerCategories().map(function(c) {
+      return { name: c.name || '', budget: parseFloat(c.budget) || 0, period: c.period || 'monthly', comment: c.comment || '' };
+    })
+  };
+  let saved = false;
+  await btnSave(document.getElementById('planner-save-draft'), async function() {
+    state.budgetDraft = draft;
+    await db.saveBudgetDraft(draft);
+    saved = true;
+    renderBudgetDraftNote();
+  }, { resetMs: 2000 });
+  if (saved) setTimeout(closeBudgetPlanner, 2600);
+}
+
+function deleteBudgetDraft() {
+  if (!state.budgetDraft || !confirm('Delete your ' + state.budgetDraft.year + ' draft?\n\nYour current budget stays as it is.')) return;
+  state.budgetDraft = null;
+  backgroundSave(db.saveBudgetDraft(null));
+  renderBudgetDraftNote();
+  renderBudgetPlanner();
+}
+
+function renderBudgetDraftNote() {
+  const el = document.getElementById('budget-draft-note');
+  if (!el) return;
+  el.innerHTML = state.budgetDraft
+    ? '<span>Your ' + state.budgetDraft.year + ' budget is saved and starts January 1.</span><button type="button" onclick="openBudgetPlanner()">Review or edit</button>'
+    : '';
+}
+
+// Puts a draft's amounts onto the budget by category name. Categories added since the draft
+// keep their own budget, and ones removed since stay removed.
+function applyBudgetDraft(categories, draft) {
+  return categories.map(function(c) {
+    const d = draft.categories.find(function(dc) { return dc.name === c.name; });
+    if (!d) return c;
+    const out = Object.assign({}, c, { budget: d.budget, period: d.period });
+    if (d.comment) out.comment = d.comment; else delete out.comment;
+    return out;
+  });
+}
+
+let startingDraft = false;
+async function startBudgetDraftIfDue() {
+  const thisYear = new Date().getFullYear();
+  if (startingDraft || !state.connected || !state.budgetDraft || thisYear < state.budgetDraft.year) return;
+  if (isUnsaved('budgets') || isUnsaved('budgetDraft')) return;
+  startingDraft = true;
+  try {
+    // A transaction, so two phones opening at once can't both do it. It needs a connection;
+    // if there isn't one, the current budget stays until the next time Nectra is opened.
+    const done = await fbDb.runTransaction(async function(tx) {
+      const snap = await tx.get(familyRef);
+      const data = (snap.data() || {}).data || {};
+      const draft = data.budgetDraft;
+      if (!draft || thisYear < draft.year || !Array.isArray(data.categories)) return null;
+      const categories = applyBudgetDraft(data.categories, draft);
+      tx.update(familyRef, {
+        'data.categories': categories,
+        ['data.budgetHistory.' + (draft.year - 1)]: data.categories,
+        'data.budgetDraft': null
+      });
+      return { year: draft.year, old: data.categories, categories };
+    });
+    if (!done) return; // another device already started it, and its update is on the way
+    state.categories = done.categories;
+    state.budgetHistory = Object.assign({}, state.budgetHistory, { [done.year - 1]: done.old });
+    state.budgetDraft = null;
+    localStorage.setItem('budget_cats', JSON.stringify(state.categories));
+    renderDashboard();
+    renderExpenseTable();
+    renderBudgetEditor();
+    renderBudgetDraftNote();
+  } catch (e) {
+    console.warn('Could not start the new budget yet', e);
+  } finally {
+    startingDraft = false;
+  }
+}
+// Covers the app being left open over New Year's, and coming back online
+document.addEventListener('visibilitychange', function() { if (!document.hidden) startBudgetDraftIfDue(); });
+window.addEventListener('online', startBudgetDraftIfDue);
 
 // --- Budget Editor (grouped, drag-and-drop) ---
 // getGroups returns groups in saved order, appending any unknown ones.
@@ -4792,6 +4933,12 @@ function updateCat(i, key, val) {
       state.expenses.forEach(e => { if (e.category === oldName) e.category = val; });
       localStorage.setItem('budget_expenses', JSON.stringify(state.expenses));
       if (state.connected) backgroundSave(db.saveExpenses(state.expenses));
+      // Keep next year's draft pointing at the renamed category
+      const drafted = state.budgetDraft && state.budgetDraft.categories.find(function(dc) { return dc.name === oldName; });
+      if (drafted) {
+        drafted.name = val;
+        if (state.connected) backgroundSave(db.saveBudgetDraft(state.budgetDraft));
+      }
     }
   }
   state.categories[i][key] = key === 'budget' ? parseAmount(val)||0 : val;
